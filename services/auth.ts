@@ -4,10 +4,14 @@ import api from './api';
 const TOKEN_KEY = 'token';
 const SESSION_ID_KEY = 'sessionId';
 const USER_ID_KEY = 'usuarioId';
+const TECNICO_ID_KEY = 'tecnicoId';
+const USUARIO_KEY = 'usuario';
+const IS_ADMIN_KEY = 'isAdmin';
+const TIPO_USUARIO_KEY = 'tipoUsuario';
 
-export async function login(email: string, password: string) {
-  const { data } = await api.post('/auth', {
-    Usuario: email,
+export async function login(usuario: string, password: string) {
+  const { data } = await api.post('/auth/tecnicos', {
+    Usuario: usuario,
     Password: password,
   });
   console.log('Login response', data);
@@ -27,6 +31,22 @@ export async function login(email: string, password: string) {
   if (loginData.UsuarioID) {
     await SecureStore.setItemAsync(USER_ID_KEY, String(loginData.UsuarioID));
   }
+
+  if (loginData.TecnicoID) {
+    await SecureStore.setItemAsync(TECNICO_ID_KEY, String(loginData.TecnicoID));
+  }
+
+  if (loginData.Usuario) {
+    await SecureStore.setItemAsync(USUARIO_KEY, String(loginData.Usuario));
+  }
+
+  if (typeof loginData.IsAdmin === 'boolean') {
+    await SecureStore.setItemAsync(IS_ADMIN_KEY, loginData.IsAdmin ? '1' : '0');
+  }
+
+  if (loginData.TipoUsuario) {
+    await SecureStore.setItemAsync(TIPO_USUARIO_KEY, String(loginData.TipoUsuario));
+  }
   return loginData;
 }
 
@@ -45,9 +65,36 @@ export async function logout() {
     await SecureStore.deleteItemAsync(TOKEN_KEY);
     await SecureStore.deleteItemAsync(SESSION_ID_KEY);
     await SecureStore.deleteItemAsync(USER_ID_KEY);
+    await SecureStore.deleteItemAsync(TECNICO_ID_KEY);
+    await SecureStore.deleteItemAsync(USUARIO_KEY);
+    await SecureStore.deleteItemAsync(IS_ADMIN_KEY);
+    await SecureStore.deleteItemAsync(TIPO_USUARIO_KEY);
   }
 }
 
 export async function getToken() {
   return SecureStore.getItemAsync(TOKEN_KEY);
+}
+
+export async function getTecnicoId() {
+  return SecureStore.getItemAsync(TECNICO_ID_KEY);
+}
+
+export type SesionInfo = {
+  usuario: string | null;
+  isAdmin: boolean;
+  tipoUsuario: string | null;
+};
+
+export async function getSesionInfo(): Promise<SesionInfo> {
+  const [usuario, isAdmin, tipoUsuario] = await Promise.all([
+    SecureStore.getItemAsync(USUARIO_KEY),
+    SecureStore.getItemAsync(IS_ADMIN_KEY),
+    SecureStore.getItemAsync(TIPO_USUARIO_KEY),
+  ]);
+  return {
+    usuario,
+    isAdmin: isAdmin === '1',
+    tipoUsuario,
+  };
 }

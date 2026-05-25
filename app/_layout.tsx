@@ -18,6 +18,7 @@ export default function RootLayout() {
         name="(tabs)"
         options={{ headerShown: false, title: "Tecnicos App" }}
       />
+      <Stack.Screen name="servicio/[id]" options={{ title: "Servicio" }} />
       <Stack.Screen name="+not-found" options={{ title: "No encontrado" }} />
     </Stack>
   );

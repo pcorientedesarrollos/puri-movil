@@ -12,16 +12,16 @@ type ApiErrorResponse = {
 };
 
 export default function LoginScreen() {
-  const [email, setEmail] = useState("");
+  const [usuario, setUsuario] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   async function handleLogin() {
-    const cleanEmail = email.trim();
+    const cleanUsuario = usuario.trim();
 
-    if (!cleanEmail || !password) {
-      setError("Ingresa correo y contrasena.");
+    if (!cleanUsuario || !password) {
+      setError("Ingresa usuario y contrasena.");
       return;
     }
 
@@ -29,7 +29,7 @@ export default function LoginScreen() {
     setError("");
 
     try {
-      await login(cleanEmail, password);
+      await login(cleanUsuario, password);
       router.replace("/servicios");
     } catch (err) {
       const axiosError = err as AxiosError<ApiErrorResponse>;
@@ -68,11 +68,10 @@ export default function LoginScreen() {
 
           <TextField
             autoCapitalize="none"
-            keyboardType="email-address"
-            label="Correo"
-            onChangeText={setEmail}
-            placeholder="correo@purifreze.com"
-            value={email}
+            label="Usuario"
+            onChangeText={setUsuario}
+            placeholder="Usuario ERP"
+            value={usuario}
           />
           <TextField
             label="Contrasena"

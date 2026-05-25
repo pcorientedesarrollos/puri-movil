@@ -97,6 +97,15 @@ export default function AppLayout() {
           ),
         }}
       />
+      <Tabs.Screen
+        name="perfil"
+        options={{
+          title: "Perfil",
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons color={color} name="person-circle-outline" size={size} />
+          ),
+        }}
+      />
     </Tabs>
   );
 }

@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Purifreze Mobile — UI Kit</title>
+  <link rel="stylesheet" href="../../colors_and_type.css" />
+  <style>
+    html, body { margin: 0; padding: 0; background: #0f172a; min-height: 100vh; }
+    body {
+      font-family: 'Manrope', system-ui, sans-serif;
+      color: #0f172a;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 24px 16px;
+      background:
+        radial-gradient(circle at 20% 0%, rgba(9,132,227,0.18) 0, transparent 50%),
+        radial-gradient(circle at 80% 100%, rgba(162,155,254,0.12) 0, transparent 50%),
+        #0f172a;
+    }
+    .stage {
+      display: flex;
+      gap: 32px;
+      align-items: center;
+      max-width: 1100px;
+      width: 100%;
+    }
+    .meta {
+      flex: 1;
+      min-width: 0;
+      max-width: 360px;
+      color: #f1f5f9;
+    }
+    .meta h1 {
+      font-size: 28px; font-weight: 800; margin: 0 0 6px;
+      letter-spacing: -0.02em; color: #fff;
+    }
+    .meta p {
+      font-size: 14px; color: #94a3b8; line-height: 1.55; margin: 0 0 16px;
+    }
+    .meta .label {
+      font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
+      text-transform: uppercase; color: #74b9ff; margin-bottom: 18px;
+    }
+    .nav { display: flex; flex-direction: column; gap: 6px; margin-top: 24px; }
+    .nav button {
+      text-align: left;
+      background: rgba(255,255,255,0.04);
+      border: 1px solid rgba(255,255,255,0.06);
+      color: #cbd5e1;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      transition: background 120ms, color 120ms, border-color 120ms;
+    }
+    .nav button.active {
+      background: #0984e3;
+      border-color: #0984e3;
+      color: #fff;
+      font-weight: 600;
+    }
+    .nav button:hover:not(.active) { background: rgba(255,255,255,0.08); color: #fff; }
+    .step-num {
+      width: 22px; height: 22px; border-radius: 11px;
+      background: rgba(255,255,255,0.08); color: inherit;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 700;
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .nav button.active .step-num { background: rgba(255,255,255,0.22); color: #fff; }
+    .footnote { margin-top: 24px; font-size: 11px; color: #64748b; line-height: 1.5; }
+
+    #frame-host { display: flex; align-items: center; justify-content: center; }
+
+    /* Tweak the iOS frame default container so it sits naturally */
+    .ios-stage { padding: 0; margin: 0; }
+
+    @media (max-width: 760px) {
+      .stage { flex-direction: column; gap: 16px; }
+      .meta { max-width: 320px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <div class="meta">
+      <div class="label">Purifreze · Mobile UI kit</div>
+      <h1>App de campo</h1>
+      <p>Recreación interactiva del flujo del técnico: del login a la firma del cliente. Toca los pasos para navegar, o usa la app dentro del frame.</p>
+      <div id="nav-host" class="nav"></div>
+      <div class="footnote">
+        Recreación neta para mobile basada en los tokens de marca de Purifreze (web admin: Angular 19 + Tailwind). Ningún screenshot ni código móvil fue compartido — los flujos están inspirados en los módulos del web admin descritos en CLAUDE.md.
+      </div>
+    </div>
+    <div id="frame-host"></div>
+  </div>
+
+  <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+
+  <script type="text/babel" src="ios-frame.jsx"></script>
+  <script type="text/babel" src="icons.jsx"></script>
+  <script type="text/babel" src="atoms.jsx"></script>
+  <script type="text/babel" src="chrome.jsx"></script>
+  <script type="text/babel" src="cards.jsx"></script>
+  <script type="text/babel" src="screens.jsx"></script>
+
+  <script type="text/babel">
+    const STEPS = [
+      { key: 'login',   label: 'Inicio de sesión' },
+      { key: 'today',   label: 'Hoy — visitas asignadas' },
+      { key: 'detail',  label: 'Detalle de la visita' },
+      { key: 'sign',    label: 'Reporte y firma' },
+      { key: 'closed',  label: 'Visita cerrada' },
+    ];
+
+    function App() {
+      const [step, setStep] = React.useState('today');
+      const [tab, setTab] = React.useState('hoy');
+      const [visitId, setVisitId] = React.useState('V-1041');
+      const [offline] = React.useState(false);
+      const [syncing] = React.useState(2);
+
+      // Hoy tab is the landing. Other tabs override the screen below.
+      const screen = (() => {
+        if (step === 'login')   return <PMLoginScreen onLogin={() => setStep('today')} />;
+        if (step === 'sign')    return <PMSignScreen visitId={visitId} onBack={() => setStep('detail')} onDone={() => setStep('closed')} />;
+        if (step === 'closed')  return <PMClosedScreen onDone={() => { setStep('today'); setTab('hoy'); }} />;
+        if (step === 'detail')  return <PMVisitDetailScreen visitId={visitId} onBack={() => setStep('today')} onClose={() => setStep('sign')} />;
+        // step === 'today' — tab dictates content
+        if (tab === 'visitas') return <PMVisitsScreen tab={tab} setTab={setTab} onOpenVisit={(id) => { setVisitId(id); setStep('detail'); }} />;
+        if (tab === 'mas')     return <PMMasScreen tab={tab} setTab={setTab} onLogout={() => setStep('login')} />;
+        return <PMTodayScreen tab={tab} setTab={setTab} onOpenVisit={(id) => { setVisitId(id); setStep('detail'); }} onLogout={() => setStep('login')} offline={offline} syncing={syncing} />;
+      })();
+
+      return (
+        <IOSDevice>
+          {screen}
+        </IOSDevice>
+      );
+    }
+
+    function Nav() {
+      const [step, setStep] = React.useState(typeof window.__getStep === 'function' ? window.__getStep() : 'today');
+      React.useEffect(() => {
+        window.__navSetStep = (s) => setStep(s);
+      }, []);
+      return STEPS.map((s, i) => (
+        <button
+          key={s.key}
+          className={s.key === step ? 'active' : ''}
+          onClick={() => { window.__appSetStep(s.key); setStep(s.key); }}
+        >
+          <span className="step-num">{i + 1}</span>
+          {s.label}
+        </button>
+      ));
+    }
+
+    // Hoist the App's setStep so the side-nav can drive it.
+    function AppWithBridge() {
+      const [step, setStep] = React.useState('today');
+      const [tab, setTab] = React.useState('hoy');
+      const [visitId, setVisitId] = React.useState('V-1041');
+
+      React.useEffect(() => {
+        window.__appSetStep = (s) => {
+          setStep(s);
+          if (s === 'today') setTab('hoy');
+        };
+      }, []);
+
+      const screen = (() => {
+        if (step === 'login')   return <PMLoginScreen onLogin={() => setStep('today')} />;
+        if (step === 'sign')    return <PMSignScreen visitId={visitId} onBack={() => setStep('detail')} onDone={() => setStep('closed')} />;
+        if (step === 'closed')  return <PMClosedScreen onDone={() => { setStep('today'); setTab('hoy'); }} />;
+        if (step === 'detail')  return <PMVisitDetailScreen visitId={visitId} onBack={() => setStep('today')} onClose={() => setStep('sign')} />;
+        if (tab === 'visitas')  return <PMVisitsScreen tab={tab} setTab={setTab} onOpenVisit={(id) => { setVisitId(id); setStep('detail'); }} />;
+        if (tab === 'mas')      return <PMMasScreen tab={tab} setTab={setTab} onLogout={() => setStep('login')} />;
+        return <PMTodayScreen
+          tab={tab} setTab={setTab}
+          onOpenVisit={(id) => { setVisitId(id); setStep('detail'); }}
+          onLogout={() => setStep('login')}
+          offline={false} syncing={2}
+        />;
+      })();
+
+      React.useEffect(() => {
+        // Mirror tab clicks back into the side nav (which expects "today" while inside the tab bar).
+        if (window.__navSetStep && ['today','sign','closed','detail','login'].includes(step)) {
+          window.__navSetStep(step);
+        }
+      }, [step]);
+
+      return <IOSDevice>{screen}</IOSDevice>;
+    }
+
+    ReactDOM.createRoot(document.getElementById('frame-host')).render(<AppWithBridge />);
+    ReactDOM.createRoot(document.getElementById('nav-host')).render(<Nav />);
+  </script>
+</body>
+</html>
