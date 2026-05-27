@@ -1,6 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 import api from './api';
-
+import * as LocalAuthentication from 'expo-local-authentication';
 const TOKEN_KEY = 'token';
 const SESSION_ID_KEY = 'sessionId';
 const USER_ID_KEY = 'usuarioId';
@@ -78,6 +78,47 @@ export async function getToken() {
 
 export async function getTecnicoId() {
   return SecureStore.getItemAsync(TECNICO_ID_KEY);
+}
+
+export async function hasStoredSession() {
+  const [token, tecnicoId] = await Promise.all([
+    SecureStore.getItemAsync(TOKEN_KEY),
+    SecureStore.getItemAsync(TECNICO_ID_KEY),
+  ]);
+  return Boolean(token && tecnicoId);
+}
+
+export async function canUseBiometrics() {
+  const [hasHardware, isEnrolled] = await Promise.all([
+    LocalAuthentication.hasHardwareAsync(),
+    LocalAuthentication.isEnrolledAsync(),
+  ]);
+  return hasHardware && isEnrolled;
+}
+
+export async function getBiometricLabel() {
+  const types = await LocalAuthentication.supportedAuthenticationTypesAsync();
+
+  if (types.includes(LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION)) {
+    return 'Entrar con Face ID o huella';
+  }
+
+  if (types.includes(LocalAuthentication.AuthenticationType.FINGERPRINT)) {
+    return 'Entrar con huella';
+  }
+
+  return 'Entrar con biometria';
+}
+
+export async function authenticateWithBiometrics() {
+  const result = await LocalAuthentication.authenticateAsync({
+    promptMessage: 'Entrar a Purifreze',
+    cancelLabel: 'Cancelar',
+    fallbackLabel: 'Usar contrasena',
+    disableDeviceFallback: false,
+  });
+
+  return result.success;
 }
 
 export type SesionInfo = {

@@ -26,6 +26,7 @@ type ApiErrorResponse = {
 
 const statusTone: Record<string, BadgeTone> = {
   POR_CONFIRMAR: "warning",
+  PENDIENTE: "warning",
   CONFIRMADO: "info",
   EN_PROCESO: "warning",
   REALIZADO: "success",

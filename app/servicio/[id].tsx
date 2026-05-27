@@ -32,6 +32,7 @@ const STATUS_META: Record<
   { label: string; tone: BadgeTone }
 > = {
   POR_CONFIRMAR: { label: "Por Confirmar", tone: "warning" },
+  PENDIENTE: { label: "Pendiente", tone: "warning" },
   CONFIRMADO: { label: "Confirmado", tone: "success" },
   EN_PROCESO: { label: "En Proceso", tone: "info" },
   REALIZADO: { label: "Realizado", tone: "success" },
@@ -40,6 +41,7 @@ const STATUS_META: Record<
 
 const FLOW: ServicioEstatus[] = [
   "POR_CONFIRMAR",
+  "PENDIENTE",
   "CONFIRMADO",
   "EN_PROCESO",
   "REALIZADO",
@@ -47,6 +49,7 @@ const FLOW: ServicioEstatus[] = [
 
 const STEP_LABELS: Record<ServicioEstatus, string> = {
   POR_CONFIRMAR: "Por Confirmar",
+  PENDIENTE: "Pendiente",
   CONFIRMADO: "Confirmado",
   EN_PROCESO: "En Proceso",
   REALIZADO: "Realizado",
@@ -220,7 +223,9 @@ export default function ServicioDetalleScreen() {
               statusMeta={statusMeta}
               actionLoading={actionLoading}
               onIniciar={() => handleEstatus("EN_PROCESO")}
-              onFinalizar={() => handleEstatus("REALIZADO")}
+              onFinalizar={() => {
+                router.push(`/servicio/${id}/refacciones`);
+              }}
               onCancelar={() =>
                 handleEstatus("CANCELADO", "¿Cancelar este servicio?")
               }
@@ -311,7 +316,9 @@ function HeaderStrip({
   const canIniciar = servicio.Estatus === "CONFIRMADO";
   const canFinalizar = servicio.Estatus === "EN_PROCESO";
   const canCancelar =
-    servicio.Estatus !== "REALIZADO" && servicio.Estatus !== "CANCELADO";
+    servicio.Estatus !== "REALIZADO" &&
+    servicio.Estatus !== "CANCELADO" &&
+    servicio.Estatus !== "POR_CONFIRMAR";
 
   return (
     <Card style={styles.headerCard}>

@@ -2,6 +2,7 @@ import api from './api';
 
 export type ServicioEstatus =
   | 'POR_CONFIRMAR'
+  | 'PENDIENTE'
   | 'CONFIRMADO'
   | 'EN_PROCESO'
   | 'REALIZADO'
@@ -96,5 +97,25 @@ export async function cambiarEstatus(
   payload: CambiarEstatusPayload
 ) {
   const { data } = await api.patch(`/servicios/${id}/estatus`, payload);
+  return data;
+}
+
+export type FirmaServicioPayload = {
+  NombreFirmante: string;
+  FirmaData: string;
+};
+
+export type FinalizarServicioPayload = {
+  ObservacionesDespues?: string;
+  ProximoServicioMeses?: number;
+  FirmaCliente?: FirmaServicioPayload;
+  FirmaTecnico?: FirmaServicioPayload;
+};
+
+export async function finalizarServicio(
+  id: number | string,
+  payload: FinalizarServicioPayload
+) {
+  const { data } = await api.post(`/servicios/${id}/finalizar`, payload);
   return data;
 }

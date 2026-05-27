@@ -1,10 +1,16 @@
 import { router } from "expo-router";
 import { AxiosError } from "axios";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { KeyboardAvoidingView, Platform, StyleSheet, Text } from "react-native";
 
 import { Button, Card, Screen, TextField, colors, spacing } from "@/design-system";
-import { login } from "@/services/auth";
+import {
+  authenticateWithBiometrics,
+  canUseBiometrics,
+  getBiometricLabel,
+  hasStoredSession,
+  login,
+} from "@/services/auth";
 
 type ApiErrorResponse = {
   message?: string;
@@ -16,6 +22,39 @@ export default function LoginScreen() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricLabel, setBiometricLabel] = useState("Entrar con biometria");
+
+  useEffect(() => {
+    let isMounted = true;
+
+    async function checkBiometrics() {
+      try {
+        const [hasSession, canUse] = await Promise.all([
+          hasStoredSession(),
+          canUseBiometrics(),
+        ]);
+
+        if (!isMounted) return;
+
+        setBiometricAvailable(hasSession && canUse);
+
+        if (hasSession && canUse) {
+          setBiometricLabel(await getBiometricLabel());
+        }
+      } catch {
+        if (isMounted) {
+          setBiometricAvailable(false);
+        }
+      }
+    }
+
+    checkBiometrics();
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   async function handleLogin() {
     const cleanUsuario = usuario.trim();
@@ -49,6 +88,30 @@ export default function LoginScreen() {
       );
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  async function handleBiometricLogin() {
+    setError("");
+
+    try {
+      const hasSession = await hasStoredSession();
+
+      if (!hasSession) {
+        setBiometricAvailable(false);
+        setError("Inicia sesion con usuario y contrasena primero.");
+        return;
+      }
+
+      const success = await authenticateWithBiometrics();
+
+      if (success) {
+        router.replace("/servicios");
+      } else {
+        setError("No pudimos verificar tu identidad.");
+      }
+    } catch {
+      setError("No pudimos iniciar sesion con biometria.");
     }
   }
 
@@ -88,6 +151,14 @@ export default function LoginScreen() {
             label={isSubmitting ? "Entrando..." : "Entrar"}
             onPress={handleLogin}
           />
+          {biometricAvailable ? (
+            <Button
+              disabled={isSubmitting}
+              label={biometricLabel}
+              onPress={handleBiometricLogin}
+              variant="secondary"
+            />
+          ) : null}
           <Button
             disabled={isSubmitting}
             label="Volver"

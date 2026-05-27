@@ -13,7 +13,10 @@ export default function RootLayout() {
         name="index"
         options={{ title: "Purifreze", headerShown: false }}
       />
-      <Stack.Screen name="login" options={{ title: "Login" }} />
+      <Stack.Screen
+        name="login"
+        options={{ title: "Login", headerShown: false }}
+      />
       <Stack.Screen
         name="(tabs)"
         options={{ headerShown: false, title: "Tecnicos App" }}
