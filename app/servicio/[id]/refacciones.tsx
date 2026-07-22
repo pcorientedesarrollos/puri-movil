@@ -18,6 +18,11 @@ import {
   InventarioTecnicoResponse,
 } from "@/services/inventario";
 import { getServicio, ServicioDetalle } from "@/services/servicios";
+import {
+  getRefaccionesProximoMantenimiento,
+  ProximoMantenimientoResponse,
+  RefaccionSugerida,
+} from "@/services/refacciones";
 
 type RefaccionSelection = {
   selected: boolean;
@@ -34,6 +39,14 @@ export default function RefaccionesServicioScreen() {
   const [selection, setSelection] = useState<SelectionState>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  // ── Sugerencias de periodo de cambio ──
+  const [sugerencias, setSugerencias] = useState<RefaccionSugerida[]>([]);
+  const [sugerenciaSelection, setSugerenciaSelection] = useState<
+    Record<string, RefaccionSelection>
+  >({});
+  const [sugerenciaData, setSugerenciaData] =
+    useState<ProximoMantenimientoResponse | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -64,6 +77,32 @@ export default function RefaccionesServicioScreen() {
           setInventarioData(inventarioResult ?? null);
           setSelection(buildInitialSelection(inventarioResult?.inventario ?? []));
         }
+
+        // Cargar sugerencias de periodo de cambio (si el servicio tiene contrato)
+        const contratoId =
+          (servicioResult as any).ContratoID ??
+          (servicioResult.Contrato as any)?.ContratoID;
+        if (contratoId) {
+          try {
+            const sugerenciasData =
+              await getRefaccionesProximoMantenimiento(contratoId);
+            if (isMounted && sugerenciasData) {
+              setSugerenciaData(sugerenciasData);
+              const items = sugerenciasData.RefaccionesACambiar || [];
+              setSugerencias(items);
+              const init: Record<string, RefaccionSelection> = {};
+              items.forEach((r) => {
+                init[`sug-${r.RefaccionID}`] = {
+                  selected: false,
+                  quantity: r.Cantidad,
+                };
+              });
+              setSugerenciaSelection(init);
+            }
+          } catch {
+            // Si falla el endpoint, simplemente no mostramos sugerencias
+          }
+        }
       } catch {
         if (isMounted) {
           setError("No pudimos cargar el inventario del tecnico.");
@@ -83,10 +122,15 @@ export default function RefaccionesServicioScreen() {
   }, [id]);
 
   const inventario = inventarioData?.inventario ?? [];
-  const selectedCount = useMemo(
-    () => Object.values(selection).filter((item) => item.selected).length,
-    [selection]
-  );
+  const selectedCount = useMemo(() => {
+    const invCount = Object.values(selection).filter(
+      (item) => item.selected
+    ).length;
+    const sugCount = Object.values(sugerenciaSelection).filter(
+      (item) => item.selected
+    ).length;
+    return invCount + sugCount;
+  }, [selection, sugerenciaSelection]);
 
   function toggleRefaccion(item: InventarioTecnicoItem) {
     const key = getInventoryKey(item);
@@ -132,22 +176,83 @@ export default function RefaccionesServicioScreen() {
   function continuarReporte() {
     if (!id) return;
 
-    if (selectedCount === 0) {
+    // Combinar selecciones de inventario + sugerencias
+    const seleccionadas: {
+      RefaccionID: number;
+      Cantidad: number;
+      NombrePieza?: string;
+    }[] = [];
+
+    // Del inventario
+    Object.entries(selection).forEach(([key, sel]) => {
+      if (sel.selected && sel.quantity > 0) {
+        const item = inventario.find(
+          (i) => String(i.InventarioTecnicoID) === key
+        );
+        if (item?.RefaccionID) {
+          seleccionadas.push({
+            RefaccionID: item.RefaccionID,
+            Cantidad: sel.quantity,
+            NombrePieza:
+              item.refaccion?.NombreCorto ||
+              item.refaccion?.NombrePieza ||
+              undefined,
+          });
+        }
+      }
+    });
+
+    // De sugerencias
+    Object.entries(sugerenciaSelection).forEach(([key, sel]) => {
+      if (sel.selected && sel.quantity > 0) {
+        const refId = parseInt(key.replace("sug-", ""), 10);
+        const sugerencia = sugerencias.find((s) => s.RefaccionID === refId);
+        seleccionadas.push({
+          RefaccionID: refId,
+          Cantidad: sel.quantity,
+          NombrePieza: sugerencia?.NombrePieza,
+        });
+      }
+    });
+
+    if (seleccionadas.length === 0) {
       Alert.alert(
         "Sin refacciones seleccionadas",
-        "Todavia no seleccionaste refacciones del inventario. Puedes continuar al reporte preliminar de todos modos.",
+        "Todavia no seleccionaste refacciones. Puedes continuar al reporte preliminar de todos modos.",
         [
           { text: "Revisar", style: "cancel" },
           {
             text: "Continuar",
-            onPress: () => router.push(`/servicio/${id}/reporte`),
+            onPress: () =>
+              router.push(`/servicio/${id}/reporte`),
           },
         ]
       );
       return;
     }
 
-    router.push(`/servicio/${id}/reporte`);
+    const refaccionesParam = encodeURIComponent(
+      JSON.stringify(seleccionadas)
+    );
+    router.push(`/servicio/${id}/reporte?refacciones=${refaccionesParam}`);
+  }
+
+  // ── Sugerencias handlers ──
+  function toggleSugerencia(item: RefaccionSugerida) {
+    const key = `sug-${item.RefaccionID}`;
+    setSugerenciaSelection((current) => {
+      const sel = current[key] ?? { selected: false, quantity: item.Cantidad };
+      return { ...current, [key]: { ...sel, selected: !sel.selected } };
+    });
+  }
+
+  function changeSugerenciaQuantity(item: RefaccionSugerida, delta: number) {
+    const key = `sug-${item.RefaccionID}`;
+    setSugerenciaSelection((current) => {
+      const sel = current[key] ?? { selected: true, quantity: item.Cantidad };
+      const nuevaCantidad = Math.max(1, sel.quantity + delta);
+      return { ...current, [key]: { selected: true, quantity: nuevaCantidad } };
+    });
   }
 
   if (loading) {
@@ -183,6 +288,42 @@ export default function RefaccionesServicioScreen() {
           {selectedCount} seleccionadas
         </Text>
       </View>
+
+      {sugerencias.length > 0 && (
+        <Card style={styles.sugerenciasCard}>
+          <View style={styles.sugerenciasHeader}>
+            <Ionicons name="bulb" size={18} color={colors.warningText} />
+            <Text style={styles.sugerenciasTitle}>
+              Sugerencias de cambio
+            </Text>
+          </View>
+          {sugerenciaData && (
+            <Text style={styles.sugerenciasSubtitle}>
+              Mantenimiento #{sugerenciaData.NumeroMantenimiento} ·{" "}
+              {sugerenciaData.PeriodoContrato} meses
+            </Text>
+          )}
+
+          <View style={styles.listHeader}>
+            <Text style={styles.listHeaderText}>Refaccion</Text>
+            <Text style={[styles.listHeaderText, styles.stockHeader]}>
+              Cant.
+            </Text>
+          </View>
+
+          {sugerencias.map((item) => (
+            <SugerenciaRow
+              key={`sug-${item.RefaccionID}`}
+              item={item}
+              selection={
+                sugerenciaSelection[`sug-${item.RefaccionID}`]
+              }
+              onToggle={toggleSugerencia}
+              onQuantityChange={changeSugerenciaQuantity}
+            />
+          ))}
+        </Card>
+      )}
 
       {inventario.length === 0 ? (
         <Card style={styles.emptyCard}>
@@ -293,6 +434,58 @@ function QuantityButton({
         color={disabled ? colors.textMuted : colors.primary}
       />
     </Pressable>
+  );
+}
+
+function SugerenciaRow({
+  item,
+  selection,
+  onToggle,
+  onQuantityChange,
+}: {
+  item: RefaccionSugerida;
+  selection?: RefaccionSelection;
+  onToggle: (item: RefaccionSugerida) => void;
+  onQuantityChange: (item: RefaccionSugerida, delta: number) => void;
+}) {
+  const isSelected = Boolean(selection?.selected);
+  const quantity = selection?.quantity ?? item.Cantidad;
+
+  return (
+    <View style={styles.sugerenciaRow}>
+      <Pressable onPress={() => onToggle(item)} style={styles.refaccionMain}>
+        <View
+          style={[styles.checkBox, isSelected && styles.checkBoxSelected]}
+        >
+          {isSelected ? (
+            <Ionicons name="checkmark" size={15} color={colors.white} />
+          ) : null}
+        </View>
+        <View style={styles.refaccionTextWrap}>
+          <Text style={styles.refaccionName}>
+            {item.NombrePieza || "Refaccion"}
+          </Text>
+          <Text style={styles.refaccionMeta}>
+            {item.Codigo ?? `Ref ${item.RefaccionID}`} · Cada{" "}
+            {item.PeriodoCambioMeses} meses · Eq #{item.EquipoID}
+          </Text>
+        </View>
+      </Pressable>
+
+      <View style={styles.quantityControls}>
+        <QuantityButton
+          icon="remove"
+          disabled={!isSelected}
+          onPress={() => onQuantityChange(item, -1)}
+        />
+        <Text style={styles.quantityText}>{quantity}</Text>
+        <QuantityButton
+          icon="add"
+          disabled={!isSelected}
+          onPress={() => onQuantityChange(item, 1)}
+        />
+      </View>
+    </View>
   );
 }
 
@@ -476,5 +669,34 @@ const styles = StyleSheet.create({
   },
   footer: {
     paddingBottom: spacing.md,
+  },
+  // ── Sugerencias ──
+  sugerenciasCard: {
+    gap: 0,
+  },
+  sugerenciasHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    paddingBottom: spacing.xs,
+  },
+  sugerenciasTitle: {
+    color: colors.warningText,
+    fontSize: 16,
+    fontWeight: "900",
+  },
+  sugerenciasSubtitle: {
+    color: colors.textMuted,
+    fontSize: 12,
+    fontWeight: "700",
+    paddingBottom: spacing.md,
+  },
+  sugerenciaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    paddingVertical: spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
   },
 });

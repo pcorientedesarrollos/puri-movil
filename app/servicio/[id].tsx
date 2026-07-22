@@ -93,6 +93,12 @@ function parseDate(value?: string | null) {
   return new Date(y, m - 1, d);
 }
 
+function toNumber(v: number | string | null | undefined): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 function formatFechaLarga(fecha?: string | null, hora?: string | null) {
   const date = parseDate(fecha);
   if (!date) return "Sin fecha";
@@ -100,15 +106,35 @@ function formatFechaLarga(fecha?: string | null, hora?: string | null) {
   return hora ? `${base} a las ${hora.slice(0, 5)}` : base;
 }
 
-function openMaps(address?: string | null) {
-  if (!address) return;
-  const q = encodeURIComponent(address);
+function openMaps({
+  address,
+  lat,
+  lng,
+}: {
+  address?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+}) {
+  if (lat === null || lng === null || lat === undefined || lng === undefined) {
+    if (!address) return;
+    const q = encodeURIComponent(address);
+    const fallbackUrl =
+      Platform.OS === "ios"
+        ? `http://maps.apple.com/?q=${q}`
+        : `geo:0,0?q=${q}`;
+    Linking.openURL(fallbackUrl).catch(() =>
+      Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${q}`)
+    );
+    return;
+  }
+
+  const query = `${lat},${lng}`;
   const url =
     Platform.OS === "ios"
-      ? `http://maps.apple.com/?q=${q}`
-      : `geo:0,0?q=${q}`;
+      ? `http://maps.apple.com/?ll=${query}&q=${query}`
+      : `geo:${query}?q=${query}`;
   Linking.openURL(url).catch(() =>
-    Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${q}`)
+    Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${query}`)
   );
 }
 
@@ -286,8 +312,14 @@ export default function ServicioDetalleScreen() {
 
             <EquiposSection equipos={servicio.Equipos ?? []} />
 
-            {servicio.Sucursal?.Direccion ? (
-              <UbicacionCard address={servicio.Sucursal.Direccion} />
+            {servicio.Sucursal?.Direccion ||
+            (toNumber(servicio.Sucursal?.Latitud) !== null &&
+              toNumber(servicio.Sucursal?.Longitud) !== null) ? (
+              <UbicacionCard
+                address={servicio.Sucursal?.Direccion}
+                lat={toNumber(servicio.Sucursal?.Latitud)}
+                lng={toNumber(servicio.Sucursal?.Longitud)}
+              />
             ) : null}
           </>
         ) : null}
@@ -594,7 +626,15 @@ function EquiposSection({ equipos }: { equipos: EquipoServicio[] }) {
   );
 }
 
-function UbicacionCard({ address }: { address: string }) {
+function UbicacionCard({
+  address,
+  lat,
+  lng,
+}: {
+  address?: string | null;
+  lat: number | null;
+  lng: number | null;
+}) {
   return (
     <Card style={styles.ubicacionCard}>
       <View style={styles.infoHeader}>
@@ -603,9 +643,11 @@ function UbicacionCard({ address }: { address: string }) {
         </View>
         <Text style={styles.infoTitle}>Ubicación</Text>
       </View>
-      <Text style={styles.address}>{address}</Text>
+      <Text style={styles.address}>
+        {address ?? (lat !== null && lng !== null ? `${lat}, ${lng}` : "Sin direccion")}
+      </Text>
       <Pressable
-        onPress={() => openMaps(address)}
+        onPress={() => openMaps({ address, lat, lng })}
         style={({ pressed }) => [
           styles.mapsBtn,
           pressed && styles.actionBtnPressed,

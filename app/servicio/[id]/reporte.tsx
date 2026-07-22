@@ -20,6 +20,7 @@ import {
   getServicio,
   ServicioDetalle,
 } from "@/services/servicios";
+import { agregarRefaccionServicio } from "@/services/refacciones";
 
 type ApiErrorResponse = {
   message?: string;
@@ -54,7 +55,8 @@ const SIGNATURE_STYLE = `
 `;
 
 export default function ReporteServicioScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const params = useLocalSearchParams<{ id: string; refacciones?: string }>();
+  const { id } = params;
   const [servicio, setServicio] = useState<ServicioDetalle | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -65,6 +67,7 @@ export default function ReporteServicioScreen() {
   const [firmaCliente, setFirmaCliente] = useState<string | null>(null);
   const [nombreTecnico, setNombreTecnico] = useState("");
   const [firmaTecnico, setFirmaTecnico] = useState<string | null>(null);
+  const [signatureFocused, setSignatureFocused] = useState(false);
 
   const clienteSignatureRef = useRef<SignatureViewRef>(null);
   const tecnicoSignatureRef = useRef<SignatureViewRef>(null);
@@ -106,15 +109,28 @@ export default function ReporteServicioScreen() {
   }, [id]);
 
   const equipos = servicio?.Equipos ?? [];
+  const refaccionesSeleccionadas = useMemo<
+    { RefaccionID: number; Cantidad: number; NombrePieza?: string }[]
+  >(() => {
+    try {
+      const raw = params.refacciones;
+      return raw ? JSON.parse(decodeURIComponent(raw)) : [];
+    } catch {
+      return [];
+    }
+  }, [params.refacciones]);
   const reportSummary = useMemo(
     () =>
       [
         observaciones.trim() ? "Observaciones finales" : null,
         proximoMeses ? `Proximo servicio: ${proximoMeses} meses` : null,
+        refaccionesSeleccionadas.length > 0
+          ? `Refacciones usadas: ${refaccionesSeleccionadas.length}`
+          : null,
         firmaCliente && nombreCliente.trim() ? "Firma del cliente" : null,
         firmaTecnico && nombreTecnico.trim() ? "Firma del tecnico" : null,
       ].filter(Boolean),
-    [observaciones, proximoMeses, firmaCliente, nombreCliente, firmaTecnico, nombreTecnico]
+    [observaciones, proximoMeses, refaccionesSeleccionadas, firmaCliente, nombreCliente, firmaTecnico, nombreTecnico]
   );
 
   async function confirmarFinalizacion() {
@@ -151,6 +167,18 @@ export default function ReporteServicioScreen() {
             setError("");
 
             try {
+              // 1. Registrar refacciones usadas
+              if (refaccionesSeleccionadas.length > 0) {
+                for (const ref of refaccionesSeleccionadas) {
+                  await agregarRefaccionServicio(id, {
+                    RefaccionID: ref.RefaccionID,
+                    CantidadTecnico: ref.Cantidad,
+                    Cambio: 1,
+                  });
+                }
+              }
+
+              // 2. Finalizar servicio
               await finalizarServicio(id, payload);
               Alert.alert("Servicio finalizado", "El reporte se envio correctamente.", [
                 {
@@ -207,7 +235,7 @@ export default function ReporteServicioScreen() {
         keyboardVerticalOffset={Platform.OS === "ios" ? 80 : 0}
         style={styles.keyboard}
       >
-        <Screen>
+        <Screen scrollEnabled={!signatureFocused}>
           <View style={styles.header}>
             <Text style={styles.kicker}>Generacion de reporte</Text>
             <Text style={styles.title}>Servicio #{servicio.ServicioID}</Text>
@@ -268,6 +296,22 @@ export default function ReporteServicioScreen() {
             </View>
           </Card>
 
+          {refaccionesSeleccionadas.length > 0 && (
+            <Card style={styles.section}>
+              <Text style={styles.sectionTitle}>
+                Refacciones usadas ({refaccionesSeleccionadas.length})
+              </Text>
+              <View style={styles.refaccionList}>
+                {refaccionesSeleccionadas.map((r, i) => (
+                  <Text key={i} style={styles.refaccionItem}>
+                    • {r.NombrePieza || `Refacción #${r.RefaccionID}`} x
+                    {r.Cantidad}
+                  </Text>
+                ))}
+              </View>
+            </Card>
+          )}
+
           <SignatureCard
             label="Firma del cliente"
             nameLabel="Nombre del cliente"
@@ -279,6 +323,8 @@ export default function ReporteServicioScreen() {
             }}
             onNameChange={setNombreCliente}
             onSignature={setFirmaCliente}
+            onSignatureBlur={() => setSignatureFocused(false)}
+            onSignatureFocus={() => setSignatureFocused(true)}
             penColor="#1a56db"
             signatureRef={clienteSignatureRef}
             signed={Boolean(firmaCliente)}
@@ -295,6 +341,8 @@ export default function ReporteServicioScreen() {
             }}
             onNameChange={setNombreTecnico}
             onSignature={setFirmaTecnico}
+            onSignatureBlur={() => setSignatureFocused(false)}
+            onSignatureFocus={() => setSignatureFocused(true)}
             penColor="#047857"
             signatureRef={tecnicoSignatureRef}
             signed={Boolean(firmaTecnico)}
@@ -316,8 +364,9 @@ export default function ReporteServicioScreen() {
               )}
             </View>
             <Text style={styles.noteText}>
-              Las refacciones revisadas antes de esta pantalla no se enviaran en
-              este payload.
+              {refaccionesSeleccionadas.length > 0
+                ? `${refaccionesSeleccionadas.length} refaccion(es) se registraran en el servicio.`
+                : "No se seleccionaron refacciones para este servicio."}
             </Text>
           </Card>
 
@@ -350,6 +399,8 @@ function SignatureCard({
   onClear,
   onNameChange,
   onSignature,
+  onSignatureBlur,
+  onSignatureFocus,
   penColor,
   signatureRef,
   signed,
@@ -361,6 +412,8 @@ function SignatureCard({
   onClear: () => void;
   onNameChange: (value: string) => void;
   onSignature: (signature: string) => void;
+  onSignatureBlur: () => void;
+  onSignatureFocus: () => void;
   penColor: string;
   signatureRef: React.RefObject<SignatureViewRef | null>;
   signed: boolean;
@@ -382,13 +435,20 @@ function SignatureCard({
         value={nameValue}
       />
 
-      <View style={styles.signatureBox}>
+      <View
+        onTouchCancel={onSignatureBlur}
+        onTouchEnd={onSignatureBlur}
+        onTouchStart={onSignatureFocus}
+        style={styles.signatureBox}
+      >
         <SignatureScreen
           autoClear={false}
           backgroundColor={colors.white}
           clearText="Limpiar"
           confirmText="Guardar"
           descriptionText=""
+          onBegin={onSignatureFocus}
+          onEnd={onSignatureBlur}
           onEmpty={() => Alert.alert("Firma vacia", "Captura la firma antes de guardar.")}
           onOK={onSignature}
           penColor={penColor}
@@ -636,5 +696,14 @@ const styles = StyleSheet.create({
   footer: {
     gap: spacing.md,
     paddingBottom: spacing.md,
+  },
+  refaccionList: {
+    gap: spacing.xs,
+  },
+  refaccionItem: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: "700",
+    lineHeight: 20,
   },
 });

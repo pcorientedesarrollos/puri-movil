@@ -6,10 +6,16 @@ import { colors, spacing } from "../theme";
 
 type ScreenProps = PropsWithChildren<{
   scroll?: boolean;
+  scrollEnabled?: boolean;
   refreshControl?: ReactElement<RefreshControlProps>;
 }>;
 
-export function Screen({ children, scroll = true, refreshControl }: ScreenProps) {
+export function Screen({
+  children,
+  scroll = true,
+  scrollEnabled = true,
+  refreshControl,
+}: ScreenProps) {
   if (!scroll) {
     return (
       <SafeAreaView style={styles.safeArea}>
@@ -20,7 +26,11 @@ export function Screen({ children, scroll = true, refreshControl }: ScreenProps)
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.content} refreshControl={refreshControl}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={refreshControl}
+        scrollEnabled={scrollEnabled}
+      >
         {children}
       </ScrollView>
     </SafeAreaView>

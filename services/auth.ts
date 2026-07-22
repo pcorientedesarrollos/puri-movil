@@ -1,6 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import api from './api';
 import * as LocalAuthentication from 'expo-local-authentication';
+import { AxiosError } from 'axios';
 const TOKEN_KEY = 'token';
 const SESSION_ID_KEY = 'sessionId';
 const USER_ID_KEY = 'usuarioId';
@@ -119,6 +120,47 @@ export async function authenticateWithBiometrics() {
   });
 
   return result.success;
+}
+
+export async function refreshSessionToken(): Promise<boolean> {
+  try {
+    const [token, usuarioId, sessionId] = await Promise.all([
+      SecureStore.getItemAsync(TOKEN_KEY),
+      SecureStore.getItemAsync(USER_ID_KEY),
+      SecureStore.getItemAsync(SESSION_ID_KEY),
+    ]);
+
+    if (!token || !usuarioId || !sessionId) {
+      return false;
+    }
+
+    const { data } = await api.post('/auth/refreshToken', {
+      AcessToken: token,
+      UsuarioID: Number(usuarioId),
+      SessionID: sessionId,
+    });
+
+    const responseData = data.data ?? data;
+
+    if (responseData.Token) {
+      await SecureStore.setItemAsync(TOKEN_KEY, responseData.Token);
+      return true;
+    }
+
+    // Token still active (no new token returned)
+    if (responseData.message === 'El token aun está activo' || responseData.Message === 'El token aun está activo') {
+      return true;
+    }
+
+    return true;
+  } catch (err) {
+    if (err instanceof AxiosError && err.response?.status === 401) {
+      await logout();
+      return false;
+    }
+    // Network or other error — don't clear session, may be connectivity
+    return false;
+  }
 }
 
 export type SesionInfo = {

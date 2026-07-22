@@ -10,6 +10,7 @@ import {
   getBiometricLabel,
   hasStoredSession,
   login,
+  refreshSessionToken,
 } from "@/services/auth";
 
 type ApiErrorResponse = {
@@ -24,6 +25,7 @@ export default function LoginScreen() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricLabel, setBiometricLabel] = useState("Entrar con biometria");
+  const [isBiometricLoading, setIsBiometricLoading] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -93,6 +95,7 @@ export default function LoginScreen() {
 
   async function handleBiometricLogin() {
     setError("");
+    setIsBiometricLoading(true);
 
     try {
       const hasSession = await hasStoredSession();
@@ -105,13 +108,24 @@ export default function LoginScreen() {
 
       const success = await authenticateWithBiometrics();
 
-      if (success) {
-        router.replace("/servicios");
-      } else {
+      if (!success) {
         setError("No pudimos verificar tu identidad.");
+        return;
       }
+
+      const refreshed = await refreshSessionToken();
+
+      if (!refreshed) {
+        setBiometricAvailable(false);
+        setError("Tu sesion expiro. Ingresa con usuario y contrasena.");
+        return;
+      }
+
+      router.replace("/servicios");
     } catch {
       setError("No pudimos iniciar sesion con biometria.");
+    } finally {
+      setIsBiometricLoading(false);
     }
   }
 
@@ -153,8 +167,8 @@ export default function LoginScreen() {
           />
           {biometricAvailable ? (
             <Button
-              disabled={isSubmitting}
-              label={biometricLabel}
+              disabled={isSubmitting || isBiometricLoading}
+              label={isBiometricLoading ? "Verificando..." : biometricLabel}
               onPress={handleBiometricLogin}
               variant="secondary"
             />
