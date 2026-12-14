@@ -21,14 +21,14 @@
         "simulator": true
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://purifrezebackendexpress-dev.up.railway.app"
+        "EXPO_PUBLIC_API_URL": "https://server-admin-purifreze-dev.up.railway.app"
       }
     },
     "production": {
       "environment": "production",
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://purifrezebackendexpress-dev.up.railway.app"
+        "EXPO_PUBLIC_API_URL": "https://server-admin-purifreze-dev.up.railway.app"
       }
     }
   }
