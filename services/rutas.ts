@@ -1,0 +1,120 @@
+import api from './api';
+
+export type ParadaRuta = {
+  idServicioEquipo: number;
+  orden: number;
+  hora: string | null;
+  status: string;
+  tipoServicio: string;
+  cliente: string;
+  sucursal: string | null;
+  direccion: string | null;
+  latitud: number | null;
+  longitud: number | null;
+};
+
+export type RutaTecnico = {
+  idRuta: number;
+  fecha: string;
+  km: number;
+  servicios: ParadaRuta[];
+};
+
+export async function getMisRutas() {
+  const { data } = await api.get<RutaTecnico[]>('/rutas/mias');
+  return data;
+}
+
+export function estaRealizada(parada: ParadaRuta) {
+  return parada.status === 'REALIZADO';
+}
+
+export function tieneCoordenadas(parada: ParadaRuta) {
+  return parada.latitud !== null && parada.longitud !== null;
+}
+
+function ubicacionDe(parada: ParadaRuta) {
+  if (tieneCoordenadas(parada)) return `${parada.latitud},${parada.longitud}`;
+  return parada.direccion?.trim() || null;
+}
+
+// Google Maps URLs accept up to 9 waypoints plus the destination.
+const MAX_PARADAS_GOOGLE = 10;
+
+/**
+ * Directions link from the technician's current location through the stops
+ * still pending, in route order. Finished stops are left out so the link can be
+ * opened again halfway through the day.
+ */
+export function enlaceGoogleMaps(ruta: RutaTecnico) {
+  const ubicaciones = ruta.servicios
+    .filter((parada) => !estaRealizada(parada))
+    .map(ubicacionDe)
+    .filter((ubicacion): ubicacion is string => ubicacion !== null);
+
+  const tramo = ubicaciones.slice(0, MAX_PARADAS_GOOGLE);
+  if (tramo.length === 0) return { url: null, fueraDelEnlace: 0 };
+
+  const destino = tramo[tramo.length - 1];
+  const intermedias = tramo.slice(0, -1);
+  const params = [`api=1`, `travelmode=driving`, `destination=${encodeURIComponent(destino)}`];
+  if (intermedias.length > 0) {
+    params.push(`waypoints=${encodeURIComponent(intermedias.join('|'))}`);
+  }
+
+  return {
+    url: `https://www.google.com/maps/dir/?${params.join('&')}`,
+    fueraDelEnlace: ubicaciones.length - tramo.length,
+  };
+}
+
+const MESES = [
+  'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+  'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+];
+const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+
+export function hoyKey() {
+  const hoy = new Date();
+  const mes = String(hoy.getMonth() + 1).padStart(2, '0');
+  const dia = String(hoy.getDate()).padStart(2, '0');
+  return `${hoy.getFullYear()}-${mes}-${dia}`;
+}
+
+/** "jueves 11 de diciembre" */
+export function fechaLarga(fecha: string) {
+  const [anio, mes, dia] = fecha.split('-').map(Number);
+  const date = new Date(anio, mes - 1, dia);
+  return `${DIAS[date.getDay()]} ${dia} de ${MESES[mes - 1]}`;
+}
+
+/** "diciembre" */
+export function nombreMes(mes: number) {
+  return MESES[mes - 1];
+}
+
+/** "11 de diciembre" */
+export function fechaCorta(fecha: string) {
+  const [, mes, dia] = fecha.split('-').map(Number);
+  return `${dia} de ${MESES[mes - 1]}`;
+}
+
+const TIPOS: Record<string, string> = {
+  INSTALACION: 'Instalación',
+  MANTENIMIENTO: 'Mantenimiento',
+  REPORTE_FALLA: 'Reporte de falla',
+};
+
+export function tipoServicioTexto(tipo: string) {
+  const clave = tipo?.trim().toUpperCase() ?? '';
+  if (TIPOS[clave]) return TIPOS[clave];
+  const texto = clave.replace(/_/g, ' ').toLowerCase();
+  return texto.charAt(0).toUpperCase() + texto.slice(1);
+}
+
+export function resumenRuta(ruta: RutaTecnico) {
+  const total = ruta.servicios.length;
+  const partes = [`${total} ${total === 1 ? 'servicio' : 'servicios'}`];
+  if (ruta.km > 0) partes.push(`${Math.round(ruta.km)} km`);
+  return partes.join(' · ');
+}

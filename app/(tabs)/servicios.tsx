@@ -1,852 +1,562 @@
-import { Ionicons } from "@expo/vector-icons";
 import { AxiosError } from "axios";
-import * as Location from "expo-location";
-import { router } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useRef, useState } from "react";
+import { RefreshControl, ScrollView, StyleSheet, View, type ScrollViewInstance } from "react-native";
 import {
   ActivityIndicator,
-  Linking,
-  PanResponder,
-  Platform,
-  Pressable,
-  RefreshControl,
-  StyleSheet,
+  Button,
+  Card,
+  IconButton,
+  SegmentedButtons,
   Text,
-  View,
-} from "react-native";
+  TouchableRipple,
+  useTheme,
+} from "react-native-paper";
 
-import { Badge, Button, Card, Screen, colors, radius, spacing } from "@/design-system";
+import { ESTADOS, estadoDe } from "@/constants/estados";
 import { getTecnicoId } from "@/services/auth";
-import { getServiciosByTecnico, ServicioResumen } from "@/services/servicios";
+import { fechaLarga, hoyKey, nombreMes, tipoServicioTexto } from "@/services/rutas";
+import { getServiciosDelMes, ServicioResumen } from "@/services/servicios";
 
-type BadgeTone = "success" | "warning" | "danger" | "info";
+type Vista = "lista" | "calendario";
 
-type ApiErrorResponse = {
-  message?: string;
-};
+/** A route of the day with its stops, or a single service without route. */
+type Bloque = { idRuta: number | null; servicios: ServicioResumen[] };
 
-type ViewMode = "day" | "list";
+const DIAS_SEMANA = ["L", "M", "M", "J", "V", "S", "D"];
+const MAX_PUNTOS = 4;
 
-type AgendaDay = {
-  dateKey: string;
-  label: string;
-  services: ServicioResumen[];
-};
-
-const statusTone: Record<string, BadgeTone> = {
-  POR_CONFIRMAR: "warning",
-  PENDIENTE: "warning",
-  CONFIRMADO: "info",
-  EN_PROCESO: "warning",
-  REALIZADO: "success",
-  CANCELADO: "danger",
-};
-
-const MONTHS_SHORT = [
-  "ene",
-  "feb",
-  "mar",
-  "abr",
-  "may",
-  "jun",
-  "jul",
-  "ago",
-  "sep",
-  "oct",
-  "nov",
-  "dic",
-];
-
-const DOW = [
-  "domingo",
-  "lunes",
-  "martes",
-  "miercoles",
-  "jueves",
-  "viernes",
-  "sabado",
-];
-
-function humanize(value?: string | null) {
-  if (!value) return "Sin dato";
-  return value.replace(/_/g, " ").toLowerCase();
+function mesDe(fecha: string) {
+  return fecha.slice(0, 7);
 }
 
-function toNumber(v: number | string | null | undefined): number | null {
-  if (v === null || v === undefined || v === "") return null;
-  const n = typeof v === "number" ? v : Number(v);
-  return Number.isFinite(n) ? n : null;
+function sumarMeses(mes: string, cantidad: number) {
+  const [anio, numero] = mes.split("-").map(Number);
+  const fecha = new Date(anio, numero - 1 + cantidad, 1);
+  return `${fecha.getFullYear()}-${String(fecha.getMonth() + 1).padStart(2, "0")}`;
 }
 
-function haversineKm(
-  a: { lat: number; lng: number },
-  b: { lat: number; lng: number }
-) {
-  const R = 6371;
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const dLat = toRad(b.lat - a.lat);
-  const dLng = toRad(b.lng - a.lng);
-  const s =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(s));
+function capitalizar(texto: string) {
+  return texto.charAt(0).toUpperCase() + texto.slice(1);
 }
 
-function formatDistance(km: number) {
-  if (km < 1) return `${Math.round(km * 1000)} m`;
-  if (km < 10) return `${km.toFixed(1)} km`;
-  return `${Math.round(km)} km`;
+function horaDe(servicio: ServicioResumen) {
+  return servicio.hora ? servicio.hora.slice(0, 5) : "--:--";
 }
 
-function openMaps({
-  address,
-  lat,
-  lng,
-}: {
-  address?: string | null;
-  lat?: number | null;
-  lng?: number | null;
-}) {
-  if (lat === null || lng === null || lat === undefined || lng === undefined) {
-    if (!address) return;
-    const q = encodeURIComponent(address);
-    const fallbackUrl =
-      Platform.OS === "ios" ? `http://maps.apple.com/?q=${q}` : `geo:0,0?q=${q}`;
-    Linking.openURL(fallbackUrl).catch(() =>
-      Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${q}`)
-    );
-    return;
+function porDia(servicios: ServicioResumen[]) {
+  const dias = new Map<string, ServicioResumen[]>();
+  servicios.forEach((servicio) => {
+    const fecha = servicio.fechaServicio.slice(0, 10);
+    dias.set(fecha, [...(dias.get(fecha) ?? []), servicio]);
+  });
+  return dias;
+}
+
+/** Routes keep their stop order; loose services go by hour; blocks by their first hour. */
+function bloquesDelDia(servicios: ServicioResumen[]): Bloque[] {
+  const rutas = new Map<number, ServicioResumen[]>();
+  const bloques: Bloque[] = [];
+  servicios.forEach((servicio) => {
+    if (servicio.idRuta === null) {
+      bloques.push({ idRuta: null, servicios: [servicio] });
+      return;
+    }
+    rutas.set(servicio.idRuta, [...(rutas.get(servicio.idRuta) ?? []), servicio]);
+  });
+  rutas.forEach((paradas, idRuta) => {
+    paradas.sort((a, b) => (a.ordenRuta ?? 0) - (b.ordenRuta ?? 0));
+    bloques.push({ idRuta, servicios: paradas });
+  });
+  return bloques.sort((a, b) => horaDe(a.servicios[0]).localeCompare(horaDe(b.servicios[0])));
+}
+
+function abrirServicio(servicio: ServicioResumen) {
+  router.push({
+    pathname: "/servicio/[id]",
+    params: {
+      id: String(servicio.idServicioEquipo),
+      lat: servicio.latitud === null ? "" : String(servicio.latitud),
+      lng: servicio.longitud === null ? "" : String(servicio.longitud),
+    },
+  });
+}
+
+export default function ServiciosScreen() {
+  const { colors } = useTheme();
+  const hoy = hoyKey();
+  const [vista, setVista] = useState<Vista>("lista");
+  const [mes, setMes] = useState(() => mesDe(hoy));
+  const [diaElegido, setDiaElegido] = useState(hoy);
+  const [datos, setDatos] = useState<{ mes: string; servicios: ServicioResumen[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [recargando, setRecargando] = useState(false);
+
+  const scroll = useRef<ScrollViewInstance>(null);
+  const posiciones = useRef<Record<string, number>>({});
+  const irAHoyPendiente = useRef(true);
+
+  const cargar = useCallback(
+    () =>
+      getTecnicoId()
+        .then((idTecnico) => {
+          if (!idTecnico) throw new Error("No encontramos tu sesión. Inicia sesión de nuevo.");
+          const [anio, numero] = mes.split("-").map(Number);
+          return getServiciosDelMes(idTecnico, anio, numero);
+        })
+        .then((servicios) => {
+          setDatos({ mes, servicios });
+          setError(null);
+        })
+        .catch((err: AxiosError<{ message?: string }>) =>
+          setError(err.response?.data?.message ?? err.message ?? "No se pudieron cargar tus servicios.")
+        ),
+    [mes]
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      cargar();
+    }, [cargar])
+  );
+
+  function recargar() {
+    setRecargando(true);
+    cargar().finally(() => setRecargando(false));
   }
 
-  const query = `${lat},${lng}`;
-  const url =
-    Platform.OS === "ios"
-      ? `http://maps.apple.com/?ll=${query}&q=${query}`
-      : `geo:${query}?q=${query}`;
-  Linking.openURL(url).catch(() =>
-    Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${query}`)
-  );
-}
+  function cambiarMes(cantidad: number) {
+    const nuevo = sumarMeses(mes, cantidad);
+    posiciones.current = {};
+    setMes(nuevo);
+    setDiaElegido(nuevo === mesDe(hoy) ? hoy : `${nuevo}-01`);
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }
 
-function formatDate(value?: string | null) {
-  if (!value) return "Sin fecha";
-
-  const [year, month, day] = getServiceDateKey(value).split("-");
-  if (!year || !month || !day) return value;
-
-  return `${day}/${month}/${year}`;
-}
-
-function getLocalDateKey(date: Date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function parseDateKey(dateKey: string) {
-  const [year, month, day] = dateKey.split("-").map(Number);
-  if (!year || !month || !day) return new Date();
-  return new Date(year, month - 1, day);
-}
-
-function addDays(dateKey: string, amount: number) {
-  const date = parseDateKey(dateKey);
-  date.setDate(date.getDate() + amount);
-  return getLocalDateKey(date);
-}
-
-function getServiceDateKey(value?: string | null) {
-  if (!value) return "";
-  return value.slice(0, 10);
-}
-
-function formatDayLabel(dateKey: string) {
-  const todayKey = getLocalDateKey(new Date());
-  const yesterdayKey = addDays(todayKey, -1);
-  const tomorrowKey = addDays(todayKey, 1);
-  const date = parseDateKey(dateKey);
-  const day = date.getDate();
-  const month = MONTHS_SHORT[date.getMonth()];
-
-  if (dateKey === todayKey) return `Hoy, ${day} ${month}`;
-  if (dateKey === yesterdayKey) return `Ayer, ${day} ${month}`;
-  if (dateKey === tomorrowKey) return `Manana, ${day} ${month}`;
-
-  return `${DOW[date.getDay()]}, ${day} ${month}`;
-}
-
-export default function ServicesScreen() {
-  const [servicios, setServicios] = useState<ServicioResumen[]>([]);
-  const [selectedDateKey, setSelectedDateKey] = useState(() =>
-    getLocalDateKey(new Date())
-  );
-  const [viewMode, setViewMode] = useState<ViewMode>("day");
-  const [error, setError] = useState("");
-  const [isLoading, setIsLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
-
-  const changeDay = useCallback((amount: number) => {
-    setSelectedDateKey((current) => addDays(current, amount));
-  }, []);
-
-  const panResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onMoveShouldSetPanResponder: (_, gestureState) => {
-          const absDx = Math.abs(gestureState.dx);
-          const absDy = Math.abs(gestureState.dy);
-          return absDx > 18 && absDx > absDy * 1.2;
-        },
-        onPanResponderRelease: (_, gestureState) => {
-          if (gestureState.dx <= -50) {
-            changeDay(1);
-          }
-
-          if (gestureState.dx >= 50) {
-            changeDay(-1);
-          }
-        },
-      }),
-    [changeDay]
-  );
-
-  const serviciosDelDia = useMemo(
-    () =>
-      servicios.filter(
-        (servicio) => getServiceDateKey(servicio.FechaProgramada) === selectedDateKey
-      ),
-    [servicios, selectedDateKey]
-  );
-
-  const dayLabel = useMemo(
-    () => formatDayLabel(selectedDateKey),
-    [selectedDateKey]
-  );
-
-  const agendaDays = useMemo<AgendaDay[]>(() => {
-    const groups = new Map<string, ServicioResumen[]>();
-
-    servicios.forEach((servicio) => {
-      const dateKey = getServiceDateKey(servicio.FechaProgramada);
-      const key = dateKey || "sin-fecha";
-      const current = groups.get(key) ?? [];
-      current.push(servicio);
-      groups.set(key, current);
-    });
-
-    return Array.from(groups.entries())
-      .sort(([a], [b]) => {
-        if (a === "sin-fecha") return 1;
-        if (b === "sin-fecha") return -1;
-        return a.localeCompare(b);
-      })
-      .map(([dateKey, services]) => ({
-        dateKey,
-        label: dateKey === "sin-fecha" ? "Sin fecha" : formatDayLabel(dateKey),
-        services,
-      }));
-  }, [servicios]);
-
-  const loadCoords = useCallback(async () => {
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== "granted") return;
-      const pos = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      });
-      setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-    } catch {
-      // permiso denegado o GPS off — ocultamos la distancia
+  function irAHoy() {
+    setDiaElegido(hoy);
+    if (mes !== mesDe(hoy)) {
+      posiciones.current = {};
+      irAHoyPendiente.current = true;
+      setMes(mesDe(hoy));
+      return;
     }
-  }, []);
+    const y = posicionDeHoy();
+    if (y !== null) scroll.current?.scrollTo({ y, animated: true });
+  }
 
-  useEffect(() => {
-    loadCoords();
-  }, [loadCoords]);
+  /** Today's section, or the next day with services when today has none. */
+  function posicionDeHoy() {
+    const fechas = Object.keys(posiciones.current).sort();
+    const destino = fechas.find((fecha) => fecha >= hoy);
+    return destino ? posiciones.current[destino] : null;
+  }
 
-  const loadServicios = useCallback(async () => {
-    setIsLoading(true);
-    setError("");
-
-    try {
-      const tecnicoId = await getTecnicoId();
-
-      if (!tecnicoId) {
-        setServicios([]);
-        setError("No encontramos el tecnico de la sesion. Inicia sesion de nuevo.");
-        return;
-      }
-
-      const result = await getServiciosByTecnico(tecnicoId);
-      setServicios(result);
-    } catch (err) {
-      const axiosError = err as AxiosError<ApiErrorResponse>;
-      setError(
-        axiosError.response?.data?.message ??
-          "No pudimos cargar tus servicios. Revisa la conexion."
-      );
-    } finally {
-      setIsLoading(false);
+  function registrarPosicion(fecha: string, y: number) {
+    posiciones.current[fecha] = y;
+    if (irAHoyPendiente.current && fecha >= hoy && posicionDeHoy() === y) {
+      irAHoyPendiente.current = false;
+      scroll.current?.scrollTo({ y, animated: false });
     }
-  }, []);
+  }
 
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      await loadServicios();
-    } finally {
-      setRefreshing(false);
-    }
-  }, [loadServicios]);
-
-  useEffect(() => {
-    loadServicios();
-  }, [loadServicios]);
+  const [anio, numeroMes] = mes.split("-").map(Number);
+  const cargando = datos?.mes !== mes;
+  const dias = porDia(datos && !cargando ? datos.servicios : []);
+  const fechas = Array.from(dias.keys()).sort();
 
   return (
-    <Screen
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
-    >
-      <View {...(viewMode === "day" ? panResponder.panHandlers : {})}>
-        <Text style={styles.kicker}>Tecnico en sesion</Text>
-        <Text style={styles.title}>Servicios del dia</Text>
-
-        <View style={styles.modeSwitch}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setViewMode("day")}
-            style={({ pressed }) => [
-              styles.modeButton,
-              viewMode === "day" && styles.modeButtonActive,
-              pressed && styles.modeButtonPressed,
-            ]}
-          >
-            <Ionicons
-              name="today-outline"
-              size={16}
-              color={viewMode === "day" ? colors.white : colors.primary}
-            />
-            <Text
-              style={[
-                styles.modeButtonText,
-                viewMode === "day" && styles.modeButtonTextActive,
-              ]}
-            >
-              Dia
-            </Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setViewMode("list")}
-            style={({ pressed }) => [
-              styles.modeButton,
-              viewMode === "list" && styles.modeButtonActive,
-              pressed && styles.modeButtonPressed,
-            ]}
-          >
-            <Ionicons
-              name="list-outline"
-              size={16}
-              color={viewMode === "list" ? colors.white : colors.primary}
-            />
-            <Text
-              style={[
-                styles.modeButtonText,
-                viewMode === "list" && styles.modeButtonTextActive,
-              ]}
-            >
-              Lista
-            </Text>
-          </Pressable>
-        </View>
-
-        {viewMode === "day" ? (
-          <View style={styles.dayNavigator}>
-            <Pressable
-              accessibilityLabel="Dia anterior"
-              accessibilityRole="button"
-              hitSlop={10}
-              onPress={() => changeDay(-1)}
-              style={({ pressed }) => [
-                styles.dayButton,
-                pressed && styles.dayButtonPressed,
-              ]}
-            >
-              <Ionicons name="chevron-back" size={22} color={colors.primary} />
-            </Pressable>
-
-            <View style={styles.dayLabelWrap}>
-              <Text style={styles.dayLabel}>{dayLabel}</Text>
-              <Text style={styles.subtitle}>
-                {serviciosDelDia.length === 1
-                  ? "1 servicio programado"
-                  : `${serviciosDelDia.length} servicios programados`}
-              </Text>
-            </View>
-
-            <Pressable
-              accessibilityLabel="Dia siguiente"
-              accessibilityRole="button"
-              hitSlop={10}
-              onPress={() => changeDay(1)}
-              style={({ pressed }) => [
-                styles.dayButton,
-                pressed && styles.dayButtonPressed,
-              ]}
-            >
-              <Ionicons name="chevron-forward" size={22} color={colors.primary} />
-            </Pressable>
-          </View>
-        ) : (
-          <View style={styles.listHeader}>
-            <Text style={styles.dayLabel}>Calendario de servicios</Text>
-            <Text style={styles.subtitle}>
-              Toca un dia para revisar solo sus servicios.
-            </Text>
-          </View>
-        )}
-
-        {isLoading ? (
-          <Card style={styles.stateCard}>
-            <ActivityIndicator color={colors.primary} />
-            <Text style={styles.stateText}>Cargando servicios...</Text>
-          </Card>
-        ) : null}
-
-        {!isLoading && error ? (
-          <Card style={styles.stateCard}>
-            <Text style={styles.error}>{error}</Text>
-            <Button label="Reintentar" onPress={loadServicios} variant="secondary" />
-          </Card>
-        ) : null}
-
-        {!isLoading && !error && servicios.length === 0 ? (
-          <Card style={styles.stateCard}>
-            <Text style={styles.cardTitle}>Sin servicios asignados</Text>
-            <Text style={styles.cardText}>
-              Cuando se te asigne trabajo, aparecera aqui.
-            </Text>
-            <Button label="Actualizar" onPress={loadServicios} variant="secondary" />
-          </Card>
-        ) : null}
-
-        {!isLoading &&
-        !error &&
-        viewMode === "day" &&
-        servicios.length > 0 &&
-        serviciosDelDia.length === 0 ? (
-          <Card style={styles.stateCard}>
-            <Text style={styles.cardTitle}>Sin servicios este dia</Text>
-            <Text style={styles.cardText}>
-              Desliza, usa las flechas o abre la lista para revisar otra fecha.
-            </Text>
-          </Card>
-        ) : null}
-
-        {!isLoading && !error && viewMode === "list"
-          ? agendaDays.map((day) => {
-              const selected = day.dateKey === selectedDateKey;
-              return (
-                <Card
-                  key={day.dateKey}
-                  style={[styles.agendaCard, selected && styles.agendaCardSelected]}
-                >
-                  <Pressable
-                    disabled={day.dateKey === "sin-fecha"}
-                    onPress={() => {
-                      setSelectedDateKey(day.dateKey);
-                      setViewMode("day");
-                    }}
-                    style={({ pressed }) => [
-                      styles.agendaHeader,
-                      pressed && day.dateKey !== "sin-fecha" && styles.pressed,
-                    ]}
-                  >
-                    <View style={styles.agendaDateBadge}>
-                      <Text style={styles.agendaDateDay}>
-                        {day.dateKey === "sin-fecha"
-                          ? "--"
-                          : String(parseDateKey(day.dateKey).getDate()).padStart(2, "0")}
-                      </Text>
-                      <Text style={styles.agendaDateMonth}>
-                        {day.dateKey === "sin-fecha"
-                          ? "sin"
-                          : MONTHS_SHORT[parseDateKey(day.dateKey).getMonth()]}
-                      </Text>
-                    </View>
-                    <View style={styles.agendaHeaderBody}>
-                      <Text style={styles.agendaTitle}>{day.label}</Text>
-                      <Text style={styles.subtitle}>
-                        {day.services.length === 1
-                          ? "1 servicio"
-                          : `${day.services.length} servicios`}
-                      </Text>
-                    </View>
-                    {selected ? (
-                      <Ionicons name="checkmark-circle" size={20} color={colors.primary} />
-                    ) : (
-                      <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-                    )}
-                  </Pressable>
-
-                  <View style={styles.agendaServices}>
-                    {day.services.map((servicio) => (
-                      <Pressable
-                        key={servicio.ServicioID}
-                        onPress={() =>
-                          router.push({
-                            pathname: "/servicio/[id]",
-                            params: { id: String(servicio.ServicioID) },
-                          })
-                        }
-                        style={({ pressed }) => [
-                          styles.agendaServiceRow,
-                          pressed && styles.pressed,
-                        ]}
-                      >
-                        <View style={styles.agendaServiceBody}>
-                          <Text style={styles.agendaServiceTitle}>
-                            {humanize(servicio.TipoServicio)}
-                          </Text>
-                          <Text style={styles.agendaServiceText}>
-                            {servicio.Cliente?.NombreComercio ?? "Sin cliente"}
-                            {servicio.HoraProgramada
-                              ? ` · ${servicio.HoraProgramada.slice(0, 5)}`
-                              : ""}
-                          </Text>
-                        </View>
-                        <Badge
-                          label={humanize(servicio.Estatus)}
-                          tone={statusTone[servicio.Estatus] ?? "info"}
-                        />
-                      </Pressable>
-                    ))}
-                  </View>
-                </Card>
-              );
-            })
-          : null}
-
-        {!isLoading && !error && viewMode === "day"
-          ? serviciosDelDia.map((servicio) => {
-              const address = servicio.Sucursal?.Direccion;
-              const lat = toNumber(servicio.Sucursal?.Latitud);
-              const lng = toNumber(servicio.Sucursal?.Longitud);
-              const distance =
-                coords && lat !== null && lng !== null
-                  ? formatDistance(haversineKm(coords, { lat, lng }))
-                  : null;
-              return (
-                <View key={servicio.ServicioID} style={styles.serviceCardWrap}>
-                  <Pressable
-                    onPress={() =>
-                      router.push({
-                        pathname: "/servicio/[id]",
-                        params: { id: String(servicio.ServicioID) },
-                      })
-                    }
-                    style={({ pressed }) => pressed && styles.pressed}
-                  >
-                    <Card style={styles.serviceCard}>
-                      <Badge
-                        label={humanize(servicio.Estatus)}
-                        tone={statusTone[servicio.Estatus] ?? "info"}
-                      />
-                      <Text style={styles.cardTitle}>{humanize(servicio.TipoServicio)}</Text>
-                      <Text style={styles.cardText}>
-                        Cliente: {servicio.Cliente?.NombreComercio ?? "Sin cliente"}
-                      </Text>
-                      <Text style={styles.cardText}>
-                        Sucursal: {servicio.Sucursal?.NombreSucursal ?? "Sin sucursal"}
-                      </Text>
-                      <Text style={styles.cardText}>
-                        Fecha: {formatDate(servicio.FechaProgramada)}
-                        {servicio.HoraProgramada ? `, ${servicio.HoraProgramada}` : ""}
-                      </Text>
-                      <Text style={styles.cardText}>
-                        Contrato: {servicio.Contrato?.NumeroContrato ?? "Sin contrato"}
-                      </Text>
-                      <Text style={styles.cardText}>
-                        Equipos: {servicio.TotalEquipos ?? 0}
-                      </Text>
-                    </Card>
-                  </Pressable>
-                  <Pressable
-                    disabled={!address && (lat === null || lng === null)}
-                    onPress={() => openMaps({ address, lat, lng })}
-                    style={({ pressed }) => [
-                      styles.routeBtn,
-                      !address && (lat === null || lng === null) && styles.routeBtnDisabled,
-                      pressed &&
-                        (address || (lat !== null && lng !== null)) &&
-                        styles.routeBtnPressed,
-                    ]}
-                  >
-                    <Ionicons name="navigate" size={16} color={colors.primary} />
-                    <Text style={styles.routeBtnText}>Iniciar ruta</Text>
-                    {distance ? (
-                      <Text style={styles.routeBtnDistance}>· {distance}</Text>
-                    ) : null}
-                  </Pressable>
-                </View>
-              );
-            })
-          : null}
+    <View style={[styles.pantalla, { backgroundColor: colors.background }]}>
+      <View style={styles.barra}>
+        <IconButton accessibilityLabel="Mes anterior" icon="chevron-left" onPress={() => cambiarMes(-1)} />
+        <Text style={styles.mes} variant="titleMedium">
+          {capitalizar(nombreMes(numeroMes))} {anio}
+        </Text>
+        <IconButton accessibilityLabel="Mes siguiente" icon="chevron-right" onPress={() => cambiarMes(1)} />
+        <Button mode="outlined" onPress={irAHoy} style={styles.hoy}>
+          Hoy
+        </Button>
       </View>
-    </Screen>
+      <SegmentedButtons
+        buttons={[
+          { value: "lista", label: "Lista", icon: "format-list-bulleted" },
+          { value: "calendario", label: "Calendario", icon: "calendar-month-outline" },
+        ]}
+        onValueChange={(valor) => setVista(valor as Vista)}
+        style={styles.segmentos}
+        value={vista}
+      />
+
+      <ScrollView
+        contentContainerStyle={styles.contenido}
+        ref={scroll}
+        refreshControl={<RefreshControl onRefresh={recargar} refreshing={recargando} />}
+      >
+        {cargando && !error ? <ActivityIndicator style={styles.cargando} /> : null}
+        {error ? (
+          <View style={styles.centro}>
+            <Text style={{ color: colors.onSurfaceVariant }} variant="bodyLarge">
+              {error}
+            </Text>
+            <Button mode="contained-tonal" onPress={recargar} style={styles.reintentar}>
+              Reintentar
+            </Button>
+          </View>
+        ) : null}
+
+        {!cargando && !error && vista === "lista" ? (
+          fechas.length === 0 ? (
+            <Text style={[styles.vacio, { color: colors.onSurfaceVariant }]} variant="bodyLarge">
+              Sin servicios en {nombreMes(numeroMes)}.
+            </Text>
+          ) : (
+            fechas.map((fecha) => (
+              <View key={fecha} onLayout={(e) => registrarPosicion(fecha, e.nativeEvent.layout.y)}>
+                <EncabezadoDia fecha={fecha} hoy={hoy} />
+                <Bloques servicios={dias.get(fecha) ?? []} />
+              </View>
+            ))
+          )
+        ) : null}
+
+        {!cargando && !error && vista === "calendario" ? (
+          <>
+            <Calendario
+              anio={anio}
+              dias={dias}
+              diaElegido={diaElegido}
+              hoy={hoy}
+              mes={numeroMes}
+              onElegir={setDiaElegido}
+            />
+            <EncabezadoDia fecha={diaElegido} hoy={hoy} />
+            {dias.has(diaElegido) ? (
+              <Bloques servicios={dias.get(diaElegido) ?? []} />
+            ) : (
+              <Text style={[styles.vacio, { color: colors.onSurfaceVariant }]} variant="bodyLarge">
+                Sin servicios este día.
+              </Text>
+            )}
+          </>
+        ) : null}
+      </ScrollView>
+    </View>
+  );
+}
+
+function EncabezadoDia({ fecha, hoy }: { fecha: string; hoy: string }) {
+  const { colors } = useTheme();
+  const esHoy = fecha === hoy;
+  return (
+    <Text
+      style={[styles.dia, { color: esHoy ? colors.primary : colors.onSurfaceVariant }]}
+      variant="labelLarge"
+    >
+      {esHoy ? "Hoy · " : ""}
+      {capitalizar(fechaLarga(fecha))}
+    </Text>
+  );
+}
+
+function Bloques({ servicios }: { servicios: ServicioResumen[] }) {
+  const { colors } = useTheme();
+  return (
+    <>
+      {bloquesDelDia(servicios).map((bloque) => (
+        <Card
+          key={bloque.idRuta ?? `suelto-${bloque.servicios[0].idServicioEquipo}`}
+          mode="outlined"
+          style={styles.card}
+        >
+          <View>
+            {bloque.idRuta !== null ? (
+              <Text
+                style={[styles.ruta, { color: colors.onSurfaceVariant }]}
+                variant="labelMedium"
+              >
+                Ruta · {bloque.servicios.length} {bloque.servicios.length === 1 ? "parada" : "paradas"}
+              </Text>
+            ) : null}
+            {bloque.servicios.map((servicio, index) => (
+              <FilaServicio
+                key={servicio.idServicioEquipo}
+                parada={bloque.idRuta !== null ? index + 1 : null}
+                servicio={servicio}
+              />
+            ))}
+          </View>
+        </Card>
+      ))}
+    </>
+  );
+}
+
+function FilaServicio({ servicio, parada }: { servicio: ServicioResumen; parada: number | null }) {
+  const { colors } = useTheme();
+  return (
+    <TouchableRipple accessibilityRole="button" onPress={() => abrirServicio(servicio)} style={styles.fila}>
+      <View style={styles.filaContenido}>
+        {parada !== null ? (
+          <View style={[styles.parada, { backgroundColor: colors.surfaceVariant }]}>
+            <Text style={{ color: colors.onSurfaceVariant }} variant="labelMedium">
+              {parada}
+            </Text>
+          </View>
+        ) : null}
+        <View style={[styles.punto, { backgroundColor: estadoDe(servicio.status).color }]} />
+        <Text style={styles.hora} variant="titleSmall">
+          {horaDe(servicio)}
+        </Text>
+        <View style={styles.filaTexto}>
+          <Text numberOfLines={1} variant="titleSmall">
+            {servicio.cliente}
+          </Text>
+          <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+            {tipoServicioTexto(servicio.tipoServicio)}
+          </Text>
+        </View>
+      </View>
+    </TouchableRipple>
+  );
+}
+
+function Calendario({
+  anio,
+  mes,
+  dias,
+  diaElegido,
+  hoy,
+  onElegir,
+}: {
+  anio: number;
+  mes: number;
+  dias: Map<string, ServicioResumen[]>;
+  diaElegido: string;
+  hoy: string;
+  onElegir: (fecha: string) => void;
+}) {
+  const { colors } = useTheme();
+  const huecos = (new Date(anio, mes - 1, 1).getDay() + 6) % 7;
+  const totalDias = new Date(anio, mes, 0).getDate();
+  const celdas: (string | null)[] = Array.from({ length: huecos }, () => null);
+  for (let dia = 1; dia <= totalDias; dia++) {
+    celdas.push(`${anio}-${String(mes).padStart(2, "0")}-${String(dia).padStart(2, "0")}`);
+  }
+  while (celdas.length % 7 !== 0) celdas.push(null);
+
+  return (
+    <View style={styles.calendario}>
+      <View style={styles.semana}>
+        {DIAS_SEMANA.map((dia, index) => (
+          <Text key={index} style={[styles.celda, styles.diaSemana, { color: colors.onSurfaceVariant }]} variant="labelMedium">
+            {dia}
+          </Text>
+        ))}
+      </View>
+      <View style={styles.semana}>
+        {celdas.map((fecha, index) => {
+          if (!fecha) return <View key={`hueco-${index}`} style={styles.celda} />;
+          const servicios = dias.get(fecha) ?? [];
+          const elegido = fecha === diaElegido;
+          const esHoy = fecha === hoy;
+          return (
+            <TouchableRipple
+              accessibilityLabel={`${fechaLarga(fecha)}, ${servicios.length} servicios`}
+              accessibilityRole="button"
+              borderless
+              key={fecha}
+              onPress={() => onElegir(fecha)}
+              style={styles.celda}
+            >
+              <View style={styles.celdaContenido}>
+                <View
+                  style={[
+                    styles.numero,
+                    elegido && { backgroundColor: colors.primary },
+                    !elegido && esHoy && { borderColor: colors.primary, borderWidth: 1 },
+                  ]}
+                >
+                  <Text
+                    style={{ color: elegido ? colors.onPrimary : esHoy ? colors.primary : colors.onSurface }}
+                    variant="bodyMedium"
+                  >
+                    {Number(fecha.slice(8))}
+                  </Text>
+                </View>
+                <View style={styles.puntos}>
+                  {servicios.slice(0, MAX_PUNTOS).map((servicio) => (
+                    <View
+                      key={servicio.idServicioEquipo}
+                      style={[styles.puntoChico, { backgroundColor: estadoDe(servicio.status).color }]}
+                    />
+                  ))}
+                  {servicios.length > MAX_PUNTOS ? (
+                    <Text style={[styles.mas, { color: colors.onSurfaceVariant }]}>+{servicios.length - MAX_PUNTOS}</Text>
+                  ) : null}
+                </View>
+              </View>
+            </TouchableRipple>
+          );
+        })}
+      </View>
+      <View style={styles.leyenda}>
+        {Object.values(ESTADOS).map((estado) => (
+          <View key={estado.nombre} style={styles.leyendaItem}>
+            <View style={[styles.puntoChico, { backgroundColor: estado.color }]} />
+            <Text style={{ color: colors.onSurfaceVariant }} variant="labelMedium">
+              {estado.nombre}
+            </Text>
+          </View>
+        ))}
+        <View style={styles.leyendaItem}>
+          <View style={[styles.hoyMuestra, { borderColor: colors.primary }]} />
+          <Text style={{ color: colors.onSurfaceVariant }} variant="labelMedium">
+            Hoy
+          </Text>
+        </View>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  kicker: {
-    color: colors.primary,
-    fontSize: 13,
-    fontWeight: "900",
-    letterSpacing: 1,
-    textTransform: "uppercase",
-  },
-  title: {
-    marginTop: spacing.sm,
-    color: colors.text,
-    fontSize: 30,
-    fontWeight: "900",
-  },
-  subtitle: {
-    color: colors.textMuted,
-    fontSize: 13,
-    fontWeight: "700",
-    lineHeight: 19,
-  },
-  modeSwitch: {
-    marginTop: spacing.lg,
-    flexDirection: "row",
-    gap: spacing.sm,
-    padding: spacing.xs,
-    borderRadius: radius.md,
-    backgroundColor: colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  modeButton: {
+  pantalla: {
     flex: 1,
-    minHeight: 40,
-    borderRadius: radius.sm,
+  },
+  barra: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
+    paddingHorizontal: 4,
+    paddingTop: 4,
   },
-  modeButtonActive: {
-    backgroundColor: colors.primary,
-  },
-  modeButtonPressed: {
-    opacity: 0.78,
-  },
-  modeButtonText: {
-    color: colors.primary,
-    fontSize: 14,
-    fontWeight: "900",
-  },
-  modeButtonTextActive: {
-    color: colors.white,
-  },
-  dayNavigator: {
-    marginTop: spacing.lg,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.md,
-  },
-  dayButton: {
-    width: 44,
-    height: 44,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: radius.md,
-    backgroundColor: colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  dayButtonPressed: {
-    opacity: 0.72,
-    transform: [{ scale: 0.98 }],
-  },
-  dayLabelWrap: {
+  mes: {
     flex: 1,
-    minHeight: 54,
-    justifyContent: "center",
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  dayLabel: {
-    color: colors.text,
-    fontSize: 18,
-    fontWeight: "900",
-    textTransform: "capitalize",
-  },
-  listHeader: {
-    marginTop: spacing.lg,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.md,
-    gap: spacing.xs,
-  },
-  stateCard: {
-    marginTop: spacing.lg,
-    gap: spacing.md,
-  },
-  stateText: {
-    color: colors.textMuted,
-    fontSize: 15,
-    fontWeight: "700",
     textAlign: "center",
   },
-  cardTitle: {
-    marginTop: spacing.md,
-    color: colors.text,
-    fontSize: 19,
-    fontWeight: "900",
-    textTransform: "capitalize",
+  hoy: {
+    marginRight: 12,
   },
-  cardText: {
-    marginTop: spacing.xs,
-    color: colors.textMuted,
-    fontSize: 15,
-    lineHeight: 21,
+  segmentos: {
+    marginHorizontal: 16,
+    marginVertical: 8,
   },
-  error: {
-    color: colors.dangerText,
-    fontSize: 14,
-    fontWeight: "700",
-    lineHeight: 20,
+  contenido: {
+    paddingHorizontal: 16,
+    paddingBottom: 32,
   },
-  pressed: {
-    opacity: 0.85,
-    transform: [{ scale: 0.99 }],
+  cargando: {
+    marginTop: 48,
   },
-  agendaCard: {
-    marginTop: spacing.lg,
-    padding: 0,
-    overflow: "hidden",
+  centro: {
+    alignItems: "center",
+    paddingTop: 48,
   },
-  agendaCardSelected: {
-    borderWidth: 1,
-    borderColor: colors.primary,
+  reintentar: {
+    marginTop: 16,
   },
-  agendaHeader: {
+  vacio: {
+    textAlign: "center",
+    paddingVertical: 32,
+  },
+  dia: {
+    marginTop: 16,
+    marginBottom: 8,
+    marginLeft: 4,
+  },
+  card: {
+    marginBottom: 8,
+  },
+  ruta: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+  },
+  fila: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  filaContenido: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.md,
-    padding: spacing.lg,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    gap: 10,
+    minHeight: 44,
   },
-  agendaDateBadge: {
-    width: 52,
-    height: 52,
-    borderRadius: radius.md,
+  parada: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: colors.border,
   },
-  agendaDateDay: {
-    color: colors.text,
-    fontSize: 18,
-    fontWeight: "900",
-    lineHeight: 22,
+  punto: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
   },
-  agendaDateMonth: {
-    color: colors.textMuted,
-    fontSize: 11,
-    fontWeight: "900",
-    textTransform: "uppercase",
+  hora: {
+    width: 44,
   },
-  agendaHeaderBody: {
-    flex: 1,
-    gap: 2,
-  },
-  agendaTitle: {
-    color: colors.text,
-    fontSize: 16,
-    fontWeight: "900",
-    textTransform: "capitalize",
-  },
-  agendaServices: {
-    padding: spacing.md,
-    gap: spacing.sm,
-  },
-  agendaServiceRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.md,
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.md,
-    backgroundColor: colors.surfaceMuted,
-  },
-  agendaServiceBody: {
+  filaTexto: {
     flex: 1,
     minWidth: 0,
   },
-  agendaServiceTitle: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: "900",
-    textTransform: "capitalize",
+  calendario: {
+    marginTop: 4,
   },
-  agendaServiceText: {
-    marginTop: 2,
-    color: colors.textMuted,
-    fontSize: 12,
-    fontWeight: "700",
-    lineHeight: 17,
-  },
-  serviceCardWrap: {
-    marginTop: spacing.lg,
-    gap: 0,
-  },
-  serviceCard: {
-    borderBottomLeftRadius: 0,
-    borderBottomRightRadius: 0,
-  },
-  routeBtn: {
+  semana: {
     flexDirection: "row",
+    flexWrap: "wrap",
+  },
+  celda: {
+    width: `${100 / 7}%`,
+    alignItems: "center",
+  },
+  diaSemana: {
+    textAlign: "center",
+    paddingVertical: 6,
+  },
+  celdaContenido: {
+    alignItems: "center",
+    paddingVertical: 4,
+    minHeight: 52,
+  },
+  numero: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: "center",
     justifyContent: "center",
-    gap: spacing.sm,
-    paddingVertical: spacing.md,
-    paddingHorizontal: spacing.lg,
-    backgroundColor: colors.surfaceMuted,
-    borderBottomLeftRadius: radius.lg,
-    borderBottomRightRadius: radius.lg,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
   },
-  routeBtnPressed: {
-    opacity: 0.7,
+  puntos: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    marginTop: 4,
+    height: 10,
   },
-  routeBtnDisabled: {
-    opacity: 0.4,
+  puntoChico: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
-  routeBtnText: {
-    color: colors.primary,
-    fontWeight: "700",
-    fontSize: 14,
+  mas: {
+    fontSize: 9,
   },
-  routeBtnDistance: {
-    color: colors.textMuted,
-    fontSize: 13,
-    fontWeight: "500",
-    fontFamily: Platform.select({ ios: "Menlo", android: "monospace", default: "monospace" }),
+  leyenda: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    gap: 16,
+    paddingVertical: 8,
+  },
+  leyendaItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  hoyMuestra: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    borderWidth: 1,
   },
 });

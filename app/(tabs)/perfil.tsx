@@ -14,13 +14,6 @@ function initials(name?: string | null) {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
-function roleLabel(info: SesionInfo) {
-  if (info.isAdmin) return "Administrador";
-  if (info.tipoUsuario === "INTERNO") return "Tecnico interno";
-  if (info.tipoUsuario === "EXTERNO") return "Tecnico externo";
-  return info.tipoUsuario ?? "Tecnico";
-}
-
 export default function PerfilScreen() {
   const [info, setInfo] = useState<SesionInfo | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -55,18 +48,18 @@ export default function PerfilScreen() {
     );
   }
 
-  const nombre = info?.usuario ?? "Sin sesion";
+  const nombre = info?.nombreTecnico || info?.usuario || "Sin sesion";
 
   return (
     <Screen>
       <Card style={styles.headerCard}>
         <View style={styles.avatar}>
-          <Text style={styles.avatarText}>{initials(info?.usuario)}</Text>
+          <Text style={styles.avatarText}>{initials(nombre)}</Text>
         </View>
         <Text style={styles.name}>{nombre}</Text>
         {info ? (
           <View style={styles.rolePill}>
-            <Text style={styles.roleText}>{roleLabel(info)}</Text>
+            <Text style={styles.roleText}>{info?.usuario ?? "Tecnico"}</Text>
           </View>
         ) : null}
       </Card>

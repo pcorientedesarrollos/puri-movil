@@ -1,36 +1,242 @@
-import { StyleSheet, Text } from "react-native";
+import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useState } from "react";
+import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import {
+  ActivityIndicator,
+  Button,
+  Card,
+  Divider,
+  Text,
+  TouchableRipple,
+  useTheme,
+} from "react-native-paper";
 
-import { Badge, Card, Screen, colors, spacing } from "@/design-system";
+import { IniciarRutaButton, ParadaItem } from "@/components/rutas";
+import {
+  fechaLarga,
+  getMisRutas,
+  hoyKey,
+  resumenRuta,
+  RutaTecnico,
+} from "@/services/rutas";
 
-export default function RoutesScreen() {
+export default function RutasScreen() {
+  const { colors } = useTheme();
+  const [rutas, setRutas] = useState<RutaTecnico[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [recargando, setRecargando] = useState(false);
+  const [abiertas, setAbiertas] = useState<Record<number, boolean>>({});
+
+  const cargar = useCallback(
+    () =>
+      getMisRutas()
+        .then((data) => {
+          setRutas(data);
+          setError(null);
+        })
+        .catch(() => setError("No se pudieron cargar tus rutas.")),
+    []
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      cargar();
+    }, [cargar])
+  );
+
+  function recargar() {
+    setRecargando(true);
+    cargar().finally(() => setRecargando(false));
+  }
+
+  if (rutas === null && !error) {
+    return (
+      <View style={styles.centro}>
+        <ActivityIndicator />
+      </View>
+    );
+  }
+
+  if (rutas === null) {
+    return (
+      <View style={styles.centro}>
+        <Text style={{ color: colors.onSurfaceVariant }} variant="bodyLarge">
+          {error}
+        </Text>
+        <Button mode="contained-tonal" onPress={recargar} style={styles.reintentar}>
+          Reintentar
+        </Button>
+      </View>
+    );
+  }
+
+  const hoy = hoyKey();
+  const rutaDeHoy = rutas.filter((ruta) => ruta.fecha === hoy);
+  const proximas = rutas.filter((ruta) => ruta.fecha !== hoy);
+
   return (
-    <Screen>
-      <Text style={styles.title}>Rutas</Text>
-      <Card>
-        <Badge label="Ruta activa" tone="success" />
-        <Text style={styles.cardTitle}>Ruta Monterrey Centro</Text>
-        <Text style={styles.cardText}>4 paradas programadas</Text>
-        <Text style={styles.cardText}>Distancia estimada: 28 km</Text>
-      </Card>
-    </Screen>
+    <ScrollView
+      contentContainerStyle={styles.contenido}
+      refreshControl={<RefreshControl onRefresh={recargar} refreshing={recargando} />}
+      style={{ backgroundColor: colors.background }}
+    >
+      {rutas.length === 0 ? (
+        <View style={styles.vacio}>
+          <MaterialCommunityIcons color={colors.onSurfaceVariant} name="map-marker-off-outline" size={40} />
+          <Text style={{ color: colors.onSurfaceVariant }} variant="bodyLarge">
+            No tienes rutas asignadas.
+          </Text>
+        </View>
+      ) : null}
+
+      {rutaDeHoy.map((ruta) => (
+        <View key={ruta.idRuta}>
+          <Text style={[styles.seccion, { color: colors.primary }]} variant="labelLarge">
+            Hoy · {fechaLarga(ruta.fecha)}
+          </Text>
+          <Card mode="elevated" style={styles.card}>
+            <Text style={[styles.resumen, { color: colors.onSurfaceVariant }]} variant="bodyMedium">
+              {resumenRuta(ruta)}
+            </Text>
+            <Paradas ruta={ruta} />
+            <Acciones ruta={ruta} />
+          </Card>
+        </View>
+      ))}
+
+      {proximas.length > 0 ? (
+        <Text style={[styles.seccion, { color: colors.onSurfaceVariant }]} variant="labelLarge">
+          Próximas
+        </Text>
+      ) : null}
+
+      {proximas.map((ruta) => {
+        const abierta = Boolean(abiertas[ruta.idRuta]);
+        return (
+          <Card key={ruta.idRuta} mode="outlined" style={styles.card}>
+            <TouchableRipple
+              accessibilityRole="button"
+              accessibilityState={{ expanded: abierta }}
+              borderless
+              onPress={() => setAbiertas((actual) => ({ ...actual, [ruta.idRuta]: !abierta }))}
+              style={styles.cabecera}
+            >
+              <View style={styles.cabeceraFila}>
+                <View style={styles.cabeceraTexto}>
+                  <Text variant="titleMedium">{fechaLarga(ruta.fecha)}</Text>
+                  <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+                    {resumenRuta(ruta)}
+                  </Text>
+                </View>
+                <MaterialCommunityIcons
+                  color={colors.onSurfaceVariant}
+                  name={abierta ? "chevron-up" : "chevron-down"}
+                  size={24}
+                />
+              </View>
+            </TouchableRipple>
+            {abierta ? (
+              <View>
+                <Divider />
+                <Paradas ruta={ruta} />
+                <Acciones ruta={ruta} />
+              </View>
+            ) : null}
+          </Card>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
+function Paradas({ ruta }: { ruta: RutaTecnico }) {
+  return (
+    <View style={styles.paradas}>
+      {ruta.servicios.map((parada, index) => (
+        <ParadaItem key={parada.idServicioEquipo} numero={index + 1} parada={parada} />
+      ))}
+    </View>
+  );
+}
+
+function Acciones({ ruta }: { ruta: RutaTecnico }) {
+  return (
+    <View style={styles.acciones}>
+      <Button
+        contentStyle={styles.botonContenido}
+        icon="map-outline"
+        mode="outlined"
+        onPress={() => router.push({ pathname: "/ruta/[id]", params: { id: String(ruta.idRuta) } })}
+        style={styles.boton}
+      >
+        Ver mapa
+      </Button>
+      <IniciarRutaButton ruta={ruta} style={styles.boton} />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  title: {
-    color: colors.text,
-    fontSize: 30,
-    fontWeight: "900",
+  centro: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 24,
   },
-  cardTitle: {
-    marginTop: spacing.md,
-    color: colors.text,
-    fontSize: 19,
-    fontWeight: "900",
+  reintentar: {
+    marginTop: 16,
   },
-  cardText: {
-    marginTop: spacing.xs,
-    color: colors.textMuted,
-    fontSize: 15,
+  contenido: {
+    padding: 16,
+    paddingBottom: 32,
+  },
+  vacio: {
+    alignItems: "center",
+    gap: 12,
+    paddingTop: 64,
+  },
+  seccion: {
+    marginTop: 8,
+    marginBottom: 8,
+    marginLeft: 4,
+  },
+  card: {
+    marginBottom: 12,
+    overflow: "hidden",
+  },
+  resumen: {
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 4,
+  },
+  cabecera: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  cabeceraFila: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  cabeceraTexto: {
+    flex: 1,
+  },
+  paradas: {
+    paddingVertical: 4,
+  },
+  acciones: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingBottom: 16,
+    paddingTop: 4,
+  },
+  boton: {
+    flex: 1,
+  },
+  botonContenido: {
+    height: 48,
   },
 });

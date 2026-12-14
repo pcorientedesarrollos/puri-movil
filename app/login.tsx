@@ -10,7 +10,6 @@ import {
   getBiometricLabel,
   hasStoredSession,
   login,
-  refreshSessionToken,
 } from "@/services/auth";
 
 type ApiErrorResponse = {
@@ -71,7 +70,7 @@ export default function LoginScreen() {
 
     try {
       await login(cleanUsuario, password);
-      router.replace("/servicios");
+      router.replace("/rutas");
     } catch (err) {
       const axiosError = err as AxiosError<ApiErrorResponse>;
       const backendMessage = axiosError.response?.data?.message;
@@ -113,15 +112,7 @@ export default function LoginScreen() {
         return;
       }
 
-      const refreshed = await refreshSessionToken();
-
-      if (!refreshed) {
-        setBiometricAvailable(false);
-        setError("Tu sesion expiro. Ingresa con usuario y contrasena.");
-        return;
-      }
-
-      router.replace("/servicios");
+      router.replace("/rutas");
     } catch {
       setError("No pudimos iniciar sesion con biometria.");
     } finally {

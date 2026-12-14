@@ -1,709 +1,821 @@
+import { MaterialCommunityIcons } from "@expo/vector-icons";
+import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import { AxiosError } from "axios";
-import { router, Stack, useLocalSearchParams } from "expo-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { router, Stack, useLocalSearchParams, usePreventRemove } from "expo-router";
+import { useEffect, useState } from "react";
+import { Platform, ScrollView, StyleSheet, View } from "react-native";
 import {
   ActivityIndicator,
-  Alert,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  StyleSheet,
+  Button,
+  Card,
+  Chip,
+  Dialog,
+  HelperText,
+  IconButton,
+  Portal,
+  ProgressBar,
+  Surface,
   Text,
-  View,
-} from "react-native";
-import SignatureScreen, { SignatureViewRef } from "react-native-signature-canvas";
+  TextInput,
+  useTheme,
+} from "react-native-paper";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { Badge, Button, Card, Screen, TextField, colors, radius, spacing } from "@/design-system";
-import {
-  finalizarServicio,
-  FinalizarServicioPayload,
-  getServicio,
-  ServicioDetalle,
-} from "@/services/servicios";
-import { agregarRefaccionServicio } from "@/services/refacciones";
+import { Buscador, FirmaPad, Stepper } from "@/components/reporte";
+import { fechaLarga } from "@/services/rutas";
+import { CapturaServicio, finalizarServicio, getCaptura } from "@/services/servicios";
 
-type ApiErrorResponse = {
-  message?: string;
-  error?: string | boolean;
-};
+const PASOS = ["Refacciones", "Insumos", "Observaciones y próximo servicio", "Resumen", "Firma del cliente"];
+const PROXIMO_EN_MESES = [1, 2, 3, 4, 6, 12];
 
-const PROXIMO_SERVICIO_OPTIONS = [
-  { label: "No programar", value: "" },
-  { label: "1 mes", value: "1" },
-  { label: "2 meses", value: "2" },
-  { label: "3 meses", value: "3" },
-  { label: "6 meses", value: "6" },
-  { label: "12 meses", value: "12" },
+type Accion = "cambio" | "limpieza" | "verificacion";
+const ACCIONES: { clave: Accion; nombre: string; icono: string }[] = [
+  { clave: "cambio", nombre: "Cambio", icono: "swap-horizontal" },
+  { clave: "limpieza", nombre: "Limpieza", icono: "water-outline" },
+  { clave: "verificacion", nombre: "Verificación", icono: "check-circle-outline" },
 ];
 
-const SIGNATURE_STYLE = `
-  .m-signature-pad {
-    box-shadow: none;
-    border: none;
-  }
-  .m-signature-pad--body {
-    border: none;
-  }
-  .m-signature-pad--footer {
-    display: none;
-    margin: 0;
-  }
-  body, html {
-    width: 100%;
-    height: 100%;
-  }
-`;
+/** What was done to one part of one unit. */
+type Trabajo = {
+  idEquipoDetalleSerie: number;
+  idEquipoSerie: number;
+  idRefaccion: number;
+  nombre: string;
+  equipo: string | null;
+  /** How many of this part the unit carries, as a reference only. */
+  enEquipo: number;
+  cambio: boolean;
+  limpieza: boolean;
+  verificacion: boolean;
+  cantidad: number;
+};
 
-export default function ReporteServicioScreen() {
-  const params = useLocalSearchParams<{ id: string; refacciones?: string }>();
-  const { id } = params;
-  const [servicio, setServicio] = useState<ServicioDetalle | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
+type Insumo = { idRefaccion: number; nombre: string; cantidad: number };
+
+function sumarMeses(fecha: string, meses: number) {
+  const [y, m, d] = fecha.split("-").map(Number);
+  const destino = new Date(y, m - 1 + meses, 1);
+  const ultimoDia = new Date(destino.getFullYear(), destino.getMonth() + 1, 0).getDate();
+  destino.setDate(Math.min(d, ultimoDia));
+  return aFecha(destino);
+}
+
+function aFecha(fecha: Date) {
+  const mm = String(fecha.getMonth() + 1).padStart(2, "0");
+  const dd = String(fecha.getDate()).padStart(2, "0");
+  return `${fecha.getFullYear()}-${mm}-${dd}`;
+}
+
+function deFecha(fecha: string, hora = "00:00") {
+  const [y, m, d] = fecha.split("-").map(Number);
+  const [hh, mi] = hora.split(":").map(Number);
+  return new Date(y, m - 1, d, hh, mi);
+}
+
+function accionesTexto(trabajo: Trabajo) {
+  return ACCIONES.filter((a) => trabajo[a.clave])
+    .map((a) => (a.clave === "cambio" ? `Cambio × ${trabajo.cantidad}` : a.nombre))
+    .join(" · ");
+}
+
+export default function ReporteScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+
+  const [captura, setCaptura] = useState<CapturaServicio | null>(null);
+  const [errorCarga, setErrorCarga] = useState<string | null>(null);
+  const [paso, setPaso] = useState(0);
+  const [trabajos, setTrabajos] = useState<Trabajo[]>([]);
+  const [insumos, setInsumos] = useState<Insumo[]>([]);
   const [observaciones, setObservaciones] = useState("");
-  const [proximoMeses, setProximoMeses] = useState("");
-  const [nombreCliente, setNombreCliente] = useState("");
-  const [firmaCliente, setFirmaCliente] = useState<string | null>(null);
-  const [nombreTecnico, setNombreTecnico] = useState("");
-  const [firmaTecnico, setFirmaTecnico] = useState<string | null>(null);
-  const [signatureFocused, setSignatureFocused] = useState(false);
+  const [proximaFecha, setProximaFecha] = useState("");
+  const [proximaHora, setProximaHora] = useState("09:00");
+  const [nombreFirma, setNombreFirma] = useState("");
+  const [firma, setFirma] = useState<string | null>(null);
+  const [buscador, setBuscador] = useState<"refaccion" | "insumo" | null>(null);
+  const [parteElegida, setParteElegida] = useState<number | null>(null);
+  const [selectorIos, setSelectorIos] = useState<"date" | "time" | null>(null);
+  const [aviso, setAviso] = useState<string | null>(null);
+  const [enviando, setEnviando] = useState(false);
+  const [enviado, setEnviado] = useState(false);
 
-  const clienteSignatureRef = useRef<SignatureViewRef>(null);
-  const tecnicoSignatureRef = useRef<SignatureViewRef>(null);
 
   useEffect(() => {
-    let isMounted = true;
-
-    async function cargarServicio() {
-      try {
-        setError("");
-
-        if (!id) {
-          setError("No encontramos el servicio para generar el reporte.");
-          return;
-        }
-
-        const data = await getServicio(id);
-
-        if (isMounted) {
-          setServicio(data);
-          setNombreTecnico(data.Tecnico?.Nombre ?? "");
-        }
-      } catch {
-        if (isMounted) {
-          setError("No pudimos cargar el reporte del servicio.");
-        }
-      } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
-      }
-    }
-
-    cargarServicio();
-
-    return () => {
-      isMounted = false;
-    };
+    getCaptura(id)
+      .then((data) => {
+        setCaptura(data);
+        setObservaciones(data.observaciones ?? "");
+        setProximaFecha(data.proximaFecha ?? "");
+      })
+      .catch((err: AxiosError<{ message?: string }>) =>
+        setErrorCarga(err.response?.data?.message ?? "No se pudo cargar el reporte.")
+      );
   }, [id]);
 
-  const equipos = servicio?.Equipos ?? [];
-  const refaccionesSeleccionadas = useMemo<
-    { RefaccionID: number; Cantidad: number; NombrePieza?: string }[]
-  >(() => {
-    try {
-      const raw = params.refacciones;
-      return raw ? JSON.parse(decodeURIComponent(raw)) : [];
-    } catch {
-      return [];
-    }
-  }, [params.refacciones]);
-  const reportSummary = useMemo(
-    () =>
-      [
-        observaciones.trim() ? "Observaciones finales" : null,
-        proximoMeses ? `Proximo servicio: ${proximoMeses} meses` : null,
-        refaccionesSeleccionadas.length > 0
-          ? `Refacciones usadas: ${refaccionesSeleccionadas.length}`
-          : null,
-        firmaCliente && nombreCliente.trim() ? "Firma del cliente" : null,
-        firmaTecnico && nombreTecnico.trim() ? "Firma del tecnico" : null,
-      ].filter(Boolean),
-    [observaciones, proximoMeses, refaccionesSeleccionadas, firmaCliente, nombreCliente, firmaTecnico, nombreTecnico]
+  // Back (header or phone button) goes to the previous step instead of leaving the report.
+  const liberarSalida = usePreventRemove(paso > 0, () => {
+    setAviso(null);
+    setPaso((actual) => actual - 1);
+  });
+
+  if (!captura) {
+    return (
+      <View style={styles.centro}>
+        <Stack.Screen options={{ title: "Reporte" }} />
+        {errorCarga ? (
+          <Text style={{ color: colors.onSurfaceVariant }} variant="bodyLarge">
+            {errorCarga}
+          </Text>
+        ) : (
+          <ActivityIndicator />
+        )}
+      </View>
+    );
+  }
+
+  if (captura.bloqueo) {
+    return (
+      <View style={styles.centro}>
+        <Stack.Screen options={{ title: "Reporte" }} />
+        <Text style={styles.bloqueo} variant="bodyLarge">
+          {captura.bloqueo}
+        </Text>
+        <Button mode="contained-tonal" onPress={() => router.back()}>
+          Volver
+        </Button>
+      </View>
+    );
+  }
+
+  const variosEquipos = captura.equipos.length > 1;
+
+  // ---- Inventory: part changes and supplies come out of the same stock ----
+  function existencia(idRefaccion: number) {
+    return captura?.inventario.find((i) => i.idRefaccion === idRefaccion)?.cantidad ?? 0;
+  }
+
+  function usado(idRefaccion: number, excepto: string) {
+    const enCambios = trabajos
+      .filter((t) => t.cambio && t.idRefaccion === idRefaccion && `r${t.idEquipoDetalleSerie}` !== excepto)
+      .reduce((total, t) => total + t.cantidad, 0);
+    const enInsumos = insumos
+      .filter((i) => i.idRefaccion === idRefaccion && `i${i.idRefaccion}` !== excepto)
+      .reduce((total, i) => total + i.cantidad, 0);
+    return enCambios + enInsumos;
+  }
+
+  function disponible(idRefaccion: number, clave: string) {
+    return existencia(idRefaccion) - usado(idRefaccion, clave);
+  }
+
+  // ---- Parts ----
+  const partes = captura.equipos.flatMap((equipo) =>
+    equipo.refacciones.map((r) => ({
+      ...r,
+      idEquipoSerie: equipo.idEquipoSerie,
+      equipo: `${equipo.nombreEquipo}${equipo.noSerie ? ` · Serie ${equipo.noSerie}` : ""}`,
+    }))
   );
+  const parte = partes.find((p) => p.idEquipoDetalleSerie === parteElegida) ?? null;
 
-  async function confirmarFinalizacion() {
-    if (!id || !servicio) return;
+  function agregarTrabajo(accion: Accion) {
+    if (!parte) return;
+    setTrabajos((actual) => [
+      ...actual,
+      {
+        idEquipoDetalleSerie: parte.idEquipoDetalleSerie,
+        idEquipoSerie: parte.idEquipoSerie,
+        idRefaccion: parte.idRefaccion,
+        nombre: parte.refaccion,
+        equipo: variosEquipos ? parte.equipo : null,
+        enEquipo: parte.cantidadEquipo,
+        cambio: accion === "cambio",
+        limpieza: accion === "limpieza",
+        verificacion: accion === "verificacion",
+        cantidad: 1,
+      },
+    ]);
+    setParteElegida(null);
+    setAviso(null);
+  }
 
-    const payload = buildPayload({
-      observaciones,
-      proximoMeses,
-      nombreCliente,
-      firmaCliente,
-      nombreTecnico,
-      firmaTecnico,
+  function editarTrabajo(idEquipoDetalleSerie: number, cambios: Partial<Trabajo>) {
+    setTrabajos((actual) =>
+      actual.map((t) => (t.idEquipoDetalleSerie === idEquipoDetalleSerie ? { ...t, ...cambios } : t))
+    );
+    setAviso(null);
+  }
+
+  // ---- Supplies ----
+  function agregarInsumo(idRefaccion: number) {
+    const item = captura?.inventario.find((i) => i.idRefaccion === idRefaccion);
+    if (!item) return;
+    setInsumos((actual) => [...actual, { idRefaccion, nombre: item.refaccion, cantidad: 1 }]);
+    setBuscador(null);
+    setAviso(null);
+  }
+
+  function editarInsumo(idRefaccion: number, cantidad: number) {
+    setInsumos((actual) => actual.map((i) => (i.idRefaccion === idRefaccion ? { ...i, cantidad } : i)));
+    setAviso(null);
+  }
+
+  // ---- Next service ----
+  function elegirFecha(modo: "date" | "time") {
+    if (Platform.OS !== "android") {
+      setSelectorIos(modo);
+      return;
+    }
+    DateTimePickerAndroid.open({
+      design: "material",
+      firstDayOfWeek: 1,
+      is24Hour: true,
+      minimumDate: modo === "date" ? new Date() : undefined,
+      mode: modo,
+      onChange: (evento, valor) => {
+        if (evento.type === "set" && valor) guardarFecha(modo, valor);
+      },
+      value: deFecha(proximaFecha || aFecha(new Date()), proximaHora),
     });
+  }
 
-    if (firmaCliente && !nombreCliente.trim()) {
-      Alert.alert("Nombre requerido", "Captura el nombre del cliente que firma.");
+  function guardarFecha(modo: "date" | "time", valor: Date) {
+    if (modo === "date") setProximaFecha(aFecha(valor));
+    else setProximaHora(`${String(valor.getHours()).padStart(2, "0")}:${String(valor.getMinutes()).padStart(2, "0")}`);
+    setAviso(null);
+  }
+
+  const base = captura.fechaServicio ?? aFecha(new Date());
+
+  // ---- Validation per step ----
+  function problemaDelPaso(): string | null {
+    if (paso === 0) {
+      if (trabajos.some((t) => !t.cambio && !t.limpieza && !t.verificacion)) {
+        return "Elige qué le hiciste a cada refacción, o quítala.";
+      }
+    }
+    if (paso <= 1) {
+      const sinExistencia = [...trabajos.filter((t) => t.cambio), ...insumos].find(
+        (item) => usado(item.idRefaccion, "") > existencia(item.idRefaccion)
+      );
+      if (sinExistencia) return `No tienes suficiente ${sinExistencia.nombre} en tu inventario.`;
+    }
+    if (paso === 1 && trabajos.length === 0 && insumos.length === 0) {
+      return "Agrega al menos una refacción o un insumo.";
+    }
+    if (paso === 2 && (!proximaFecha || !proximaHora)) return "Elige la fecha y la hora del próximo servicio.";
+    if (paso === 4) {
+      if (!nombreFirma.trim()) return "Escribe el nombre de quien recibe.";
+      if (!firma) return "Falta la firma del cliente.";
+    }
+    return null;
+  }
+
+  function siguiente() {
+    const problema = problemaDelPaso();
+    if (problema) {
+      setAviso(problema);
       return;
     }
-
-    if (firmaTecnico && !nombreTecnico.trim()) {
-      Alert.alert("Nombre requerido", "Captura el nombre del tecnico que firma.");
-      return;
-    }
-
-    Alert.alert(
-      "Finalizar servicio",
-      "Se enviara el reporte al backend y el servicio quedara finalizado.",
-      [
-        { text: "Cancelar", style: "cancel" },
-        {
-          text: "Finalizar",
-          onPress: async () => {
-            setSubmitting(true);
-            setError("");
-
-            try {
-              // 1. Registrar refacciones usadas
-              if (refaccionesSeleccionadas.length > 0) {
-                for (const ref of refaccionesSeleccionadas) {
-                  await agregarRefaccionServicio(id, {
-                    RefaccionID: ref.RefaccionID,
-                    CantidadTecnico: ref.Cantidad,
-                    Cambio: 1,
-                  });
-                }
-              }
-
-              // 2. Finalizar servicio
-              await finalizarServicio(id, payload);
-              Alert.alert("Servicio finalizado", "El reporte se envio correctamente.", [
-                {
-                  text: "Aceptar",
-                  onPress: () => router.replace(`/servicio/${id}`),
-                },
-              ]);
-            } catch (err) {
-              const axiosError = err as AxiosError<ApiErrorResponse>;
-              const message =
-                axiosError.response?.data?.message ??
-                "No pudimos finalizar el servicio.";
-              setError(message);
-              Alert.alert("Error", message);
-            } finally {
-              setSubmitting(false);
-            }
-          },
-        },
-      ]
-    );
+    setAviso(null);
+    if (paso < PASOS.length - 1) setPaso(paso + 1);
+    else enviar();
   }
 
-  if (loading) {
+  function enviar() {
+    if (!captura || !firma) return;
+    setEnviando(true);
+    finalizarServicio(id, {
+      renglones: trabajos.map((t) => ({
+        idEquipoSerie: t.idEquipoSerie,
+        idEquipoDetalleSerie: t.idEquipoDetalleSerie,
+        idRefaccion: t.idRefaccion,
+        cambio: t.cambio,
+        cantidad: t.cambio ? t.cantidad : null,
+        limpieza: t.limpieza,
+        verificacion: t.verificacion,
+      })),
+      insumos: insumos.map(({ idRefaccion, cantidad }) => ({ idRefaccion, cantidad })),
+      observacionesAntes: captura.observacionesAntes,
+      observaciones: observaciones.trim(),
+      proximo: { fecha: proximaFecha, hora: proximaHora },
+      firma: { nombre: nombreFirma.trim(), imagen: firma },
+    })
+      .then(() => {
+        liberarSalida();
+        setEnviado(true);
+      })
+      .catch((err: AxiosError<{ message?: string }>) =>
+        setAviso(err.response?.data?.message ?? "No se pudo enviar el reporte. Revisa tu conexión.")
+      )
+      .finally(() => setEnviando(false));
+  }
+
+  const ultimo = paso === PASOS.length - 1;
+
+  if (enviado) {
+    const descontado = new Map<string, number>();
+    trabajos
+      .filter((t) => t.cambio)
+      .forEach((t) => descontado.set(t.nombre, (descontado.get(t.nombre) ?? 0) + t.cantidad));
+    insumos.forEach((i) => descontado.set(i.nombre, (descontado.get(i.nombre) ?? 0) + i.cantidad));
+
     return (
-      <Screen scroll={false}>
-        <View style={styles.centerState}>
-          <ActivityIndicator color={colors.primary} />
-          <Text style={styles.stateText}>Cargando reporte...</Text>
-        </View>
-      </Screen>
-    );
-  }
-
-  if (error && !servicio) {
-    return (
-      <Screen scroll={false}>
-        <View style={styles.centerState}>
-          <Text style={styles.errorTitle}>Reporte no disponible</Text>
-          <Text style={styles.errorText}>{error}</Text>
-          <Button label="Volver" onPress={() => router.back()} variant="secondary" />
-        </View>
-      </Screen>
-    );
-  }
-
-  if (!servicio) return null;
-
-  return (
-    <>
-      <Stack.Screen options={{ title: `Reporte #${servicio.ServicioID}` }} />
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        keyboardVerticalOffset={Platform.OS === "ios" ? 80 : 0}
-        style={styles.keyboard}
-      >
-        <Screen scrollEnabled={!signatureFocused}>
-          <View style={styles.header}>
-            <Text style={styles.kicker}>Generacion de reporte</Text>
-            <Text style={styles.title}>Servicio #{servicio.ServicioID}</Text>
-            <View style={styles.headerMeta}>
-              <Badge label={String(servicio.Estatus)} tone="info" />
-              <Text style={styles.typeText}>{servicio.TipoServicio}</Text>
-            </View>
+      <View style={[styles.pantalla, { backgroundColor: colors.background }]}>
+        <Stack.Screen options={{ title: "Reporte enviado", headerBackVisible: false }} />
+        <ScrollView contentContainerStyle={styles.exito}>
+          <View style={[styles.exitoIcono, { backgroundColor: "#e6f5ea" }]}>
+            <MaterialCommunityIcons color="#248a3d" name="check-bold" size={56} />
           </View>
+          <Text style={styles.exitoTitulo} variant="headlineSmall">
+            Servicio realizado
+          </Text>
+          <Text style={[styles.exitoTexto, { color: colors.onSurfaceVariant }]} variant="bodyLarge">
+            {captura.cliente}
+          </Text>
 
-          <Card style={styles.section}>
-            <Text style={styles.sectionTitle}>Resumen del servicio</Text>
-            <InfoRow label="Cliente" value={servicio.Cliente?.NombreComercio} />
-            <InfoRow label="Sucursal" value={servicio.Sucursal?.NombreSucursal} />
-            <InfoRow label="Direccion" value={servicio.Sucursal?.Direccion} />
-            <InfoRow label="Tecnico" value={servicio.Tecnico?.Nombre} />
-            <InfoRow label="Equipos" value={equipos.length} />
-          </Card>
-
-          <Card style={styles.section}>
-            <Text style={styles.sectionTitle}>Trabajo realizado</Text>
-            <TextField
-              label="Observaciones finales"
-              multiline
-              numberOfLines={5}
-              onChangeText={setObservaciones}
-              placeholder="Describe el trabajo realizado, hallazgos o pendientes."
-              style={styles.textArea}
-              textAlignVertical="top"
-              value={observaciones}
-            />
-
-            <View style={styles.optionGroup}>
-              <Text style={styles.fieldLabel}>Programar proximo servicio</Text>
-              <View style={styles.optionGrid}>
-                {PROXIMO_SERVICIO_OPTIONS.map((option) => {
-                  const selected = proximoMeses === option.value;
-                  return (
-                    <Pressable
-                      key={option.value || "none"}
-                      onPress={() => setProximoMeses(option.value)}
-                      style={[
-                        styles.monthOption,
-                        selected && styles.monthOptionSelected,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.monthOptionText,
-                          selected && styles.monthOptionTextSelected,
-                        ]}
-                      >
-                        {option.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+          <Card mode="outlined" style={styles.exitoCard}>
+            <View style={styles.cardContenido}>
+              <Text style={{ color: colors.onSurfaceVariant }} variant="labelLarge">
+                Próximo servicio
+              </Text>
+              <Text variant="bodyLarge">{`${fechaLarga(proximaFecha)} · ${proximaHora}`}</Text>
             </View>
           </Card>
-
-          {refaccionesSeleccionadas.length > 0 && (
-            <Card style={styles.section}>
-              <Text style={styles.sectionTitle}>
-                Refacciones usadas ({refaccionesSeleccionadas.length})
-              </Text>
-              <View style={styles.refaccionList}>
-                {refaccionesSeleccionadas.map((r, i) => (
-                  <Text key={i} style={styles.refaccionItem}>
-                    • {r.NombrePieza || `Refacción #${r.RefaccionID}`} x
-                    {r.Cantidad}
+          {descontado.size > 0 ? (
+            <Card mode="outlined" style={styles.exitoCard}>
+              <View style={styles.cardContenido}>
+                <Text style={{ color: colors.onSurfaceVariant }} variant="labelLarge">
+                  Se descontó de tu inventario
+                </Text>
+                {Array.from(descontado).map(([nombre, cantidad]) => (
+                  <Text key={nombre} variant="bodyLarge">
+                    {nombre} × {cantidad}
                   </Text>
                 ))}
               </View>
             </Card>
-          )}
+          ) : null}
+        </ScrollView>
+        <Surface elevation={2} style={[styles.barra, { paddingBottom: insets.bottom + 12 }]}>
+          <Button contentStyle={styles.botonContenido} mode="contained" onPress={() => router.back()}>
+            Listo
+          </Button>
+        </Surface>
+      </View>
+    );
+  }
 
-          <SignatureCard
-            label="Firma del cliente"
-            nameLabel="Nombre del cliente"
-            namePlaceholder="Nombre de quien firma"
-            nameValue={nombreCliente}
-            onClear={() => {
-              clienteSignatureRef.current?.clearSignature();
-              setFirmaCliente(null);
+  return (
+    <View style={[styles.pantalla, { backgroundColor: colors.background }]}>
+      <Stack.Screen options={{ title: "Reporte" }} />
+      <ProgressBar progress={(paso + 1) / PASOS.length} />
+      <Text style={[styles.paso, { color: colors.onSurfaceVariant }]} variant="labelLarge">
+        Paso {paso + 1} de {PASOS.length}
+      </Text>
+      <Text style={styles.tituloPaso} variant="headlineSmall">
+        {PASOS[paso]}
+      </Text>
+
+      {paso === 4 ? (
+        <View style={styles.firmaPaso}>
+          <TextInput
+            autoCapitalize="words"
+            label="Nombre de quien recibe"
+            mode="outlined"
+            onChangeText={(texto) => {
+              setNombreFirma(texto);
+              setAviso(null);
             }}
-            onNameChange={setNombreCliente}
-            onSignature={setFirmaCliente}
-            onSignatureBlur={() => setSignatureFocused(false)}
-            onSignatureFocus={() => setSignatureFocused(true)}
-            penColor="#1a56db"
-            signatureRef={clienteSignatureRef}
-            signed={Boolean(firmaCliente)}
+            style={styles.campo}
+            value={nombreFirma}
           />
-
-          <SignatureCard
-            label="Firma del tecnico"
-            nameLabel="Nombre del tecnico"
-            namePlaceholder="Nombre del tecnico"
-            nameValue={nombreTecnico}
-            onClear={() => {
-              tecnicoSignatureRef.current?.clearSignature();
-              setFirmaTecnico(null);
+          <FirmaPad
+            onFirma={(imagen) => {
+              setFirma(imagen);
+              setAviso(null);
             }}
-            onNameChange={setNombreTecnico}
-            onSignature={setFirmaTecnico}
-            onSignatureBlur={() => setSignatureFocused(false)}
-            onSignatureFocus={() => setSignatureFocused(true)}
-            penColor="#047857"
-            signatureRef={tecnicoSignatureRef}
-            signed={Boolean(firmaTecnico)}
           />
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={styles.contenido} keyboardShouldPersistTaps="handled">
+          {paso === 0 ? (
+            <>
+              {trabajos.map((t) => {
+                const clave = `r${t.idEquipoDetalleSerie}`;
+                const libre = disponible(t.idRefaccion, clave);
+                return (
+                  <Card key={clave} mode="outlined" style={styles.card}>
+                    <View style={styles.cardContenido}>
+                      <View style={styles.cardCabecera}>
+                        <View style={styles.cardTexto}>
+                          <Text variant="titleMedium">{t.nombre}</Text>
+                          {t.equipo ? (
+                            <Text style={{ color: colors.onSurfaceVariant }} variant="bodySmall">
+                              {t.equipo}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <IconButton
+                          accessibilityLabel={`Quitar ${t.nombre}`}
+                          icon="close"
+                          onPress={() =>
+                            setTrabajos((actual) => actual.filter((x) => x.idEquipoDetalleSerie !== t.idEquipoDetalleSerie))
+                          }
+                        />
+                      </View>
+                      <View style={styles.chips}>
+                        {ACCIONES.map((a) => (
+                          <Chip
+                            key={a.clave}
+                            onPress={() => editarTrabajo(t.idEquipoDetalleSerie, { [a.clave]: !t[a.clave] })}
+                            selected={t[a.clave]}
+                            showSelectedOverlay
+                          >
+                            {a.nombre}
+                          </Chip>
+                        ))}
+                      </View>
+                      {t.cambio ? (
+                        <View style={styles.cantidad}>
+                          <View>
+                            <Text style={{ color: libre < 1 ? colors.error : colors.onSurfaceVariant }} variant="bodyMedium">
+                              {libre < 1 ? "Sin existencia en tu inventario" : `En tu inventario: ${existencia(t.idRefaccion)}`}
+                            </Text>
+                            {t.enEquipo > 0 ? (
+                              <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+                                El equipo lleva {t.enEquipo}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <Stepper
+                            maximo={Math.max(1, libre)}
+                            onCambio={(cantidad) => editarTrabajo(t.idEquipoDetalleSerie, { cantidad })}
+                            valor={t.cantidad}
+                          />
+                        </View>
+                      ) : null}
+                    </View>
+                  </Card>
+                );
+              })}
+              <Button
+                contentStyle={styles.botonContenido}
+                icon="plus"
+                mode={trabajos.length === 0 ? "contained-tonal" : "outlined"}
+                onPress={() => setBuscador("refaccion")}
+              >
+                Agregar refacción
+              </Button>
+            </>
+          ) : null}
 
-          <Card style={styles.section}>
-            <Text style={styles.sectionTitle}>Resumen de envio</Text>
-            <View style={styles.summaryList}>
-              {reportSummary.length === 0 ? (
-                <Text style={styles.summaryText}>
-                  Se finalizara sin datos adicionales.
-                </Text>
-              ) : (
-                reportSummary.map((item) => (
-                  <Text key={item} style={styles.summaryText}>
-                    {item}
-                  </Text>
-                ))
-              )}
-            </View>
-            <Text style={styles.noteText}>
-              {refaccionesSeleccionadas.length > 0
-                ? `${refaccionesSeleccionadas.length} refaccion(es) se registraran en el servicio.`
-                : "No se seleccionaron refacciones para este servicio."}
+          {paso === 1 ? (
+            <>
+              {insumos.map((insumo) => {
+                const libre = disponible(insumo.idRefaccion, `i${insumo.idRefaccion}`);
+                return (
+                  <Card key={insumo.idRefaccion} mode="outlined" style={styles.card}>
+                    <View style={styles.cardContenido}>
+                      <View style={styles.cardCabecera}>
+                        <View style={styles.cardTexto}>
+                          <Text variant="titleMedium">{insumo.nombre}</Text>
+                          <Text style={{ color: libre < 1 ? colors.error : colors.onSurfaceVariant }} variant="bodyMedium">
+                            {libre < 1 ? "Sin existencia en tu inventario" : `En tu inventario: ${existencia(insumo.idRefaccion)}`}
+                          </Text>
+                        </View>
+                        <Stepper
+                          maximo={Math.max(1, libre)}
+                          onCambio={(cantidad) => editarInsumo(insumo.idRefaccion, cantidad)}
+                          valor={insumo.cantidad}
+                        />
+                        <IconButton
+                          accessibilityLabel={`Quitar ${insumo.nombre}`}
+                          icon="close"
+                          onPress={() => setInsumos((actual) => actual.filter((i) => i.idRefaccion !== insumo.idRefaccion))}
+                        />
+                      </View>
+                    </View>
+                  </Card>
+                );
+              })}
+              <Button
+                contentStyle={styles.botonContenido}
+                icon="plus"
+                mode={insumos.length === 0 ? "contained-tonal" : "outlined"}
+                onPress={() => setBuscador("insumo")}
+              >
+                Agregar insumo
+              </Button>
+            </>
+          ) : null}
+
+          {paso === 2 ? (
+            <>
+              <TextInput
+                label="Observaciones"
+                mode="outlined"
+                multiline
+                numberOfLines={4}
+                onChangeText={setObservaciones}
+                style={styles.campo}
+                value={observaciones}
+              />
+              <Text style={styles.subtitulo} variant="titleMedium">
+                Próximo servicio
+              </Text>
+              <View style={styles.chips}>
+                {PROXIMO_EN_MESES.map((meses) => {
+                  const fecha = sumarMeses(base, meses);
+                  return (
+                    <Chip
+                      key={meses}
+                      onPress={() => {
+                        setProximaFecha(fecha);
+                        setAviso(null);
+                      }}
+                      selected={proximaFecha === fecha}
+                      showSelectedOverlay
+                    >
+                      {meses === 1 ? "1 mes" : meses === 12 ? "1 año" : `${meses} meses`}
+                    </Chip>
+                  );
+                })}
+              </View>
+              <View style={styles.fechaHora}>
+                <Button
+                  contentStyle={styles.botonContenido}
+                  icon="calendar"
+                  mode="outlined"
+                  onPress={() => elegirFecha("date")}
+                  style={styles.fecha}
+                >
+                  {proximaFecha ? fechaLarga(proximaFecha) : "Elegir fecha"}
+                </Button>
+                <Button
+                  contentStyle={styles.botonContenido}
+                  icon="clock-outline"
+                  mode="outlined"
+                  onPress={() => elegirFecha("time")}
+                >
+                  {proximaHora}
+                </Button>
+              </View>
+              {selectorIos ? (
+                <DateTimePicker
+                  mode={selectorIos}
+                  onChange={(evento, valor) => {
+                    setSelectorIos(null);
+                    if (evento.type === "set" && valor) guardarFecha(selectorIos, valor);
+                  }}
+                  value={deFecha(proximaFecha || aFecha(new Date()), proximaHora)}
+                />
+              ) : null}
+            </>
+          ) : null}
+
+          {paso === 3 ? (
+            <>
+              <Resumen onEditar={() => setPaso(0)} titulo="Refacciones">
+                {trabajos.length === 0 ? "Ninguna" : trabajos.map((t) => `${t.nombre}: ${accionesTexto(t)}`).join("\n")}
+              </Resumen>
+              <Resumen onEditar={() => setPaso(1)} titulo="Insumos">
+                {insumos.length === 0 ? "Ninguno" : insumos.map((i) => `${i.nombre} × ${i.cantidad}`).join("\n")}
+              </Resumen>
+              <Resumen onEditar={() => setPaso(2)} titulo="Próximo servicio">
+                {`${fechaLarga(proximaFecha)} · ${proximaHora}`}
+              </Resumen>
+              <Resumen onEditar={() => setPaso(2)} titulo="Observaciones">
+                {observaciones.trim() || "Sin observaciones"}
+              </Resumen>
+            </>
+          ) : null}
+        </ScrollView>
+      )}
+
+      <Surface elevation={2} style={[styles.barra, { paddingBottom: insets.bottom + 12 }]}>
+        {aviso ? (
+          <HelperText style={styles.aviso} type="error" visible>
+            {aviso}
+          </HelperText>
+        ) : null}
+        <View style={styles.botones}>
+          {paso > 0 ? (
+            <Button
+              contentStyle={styles.botonContenido}
+              disabled={enviando}
+              mode="outlined"
+              onPress={() => {
+                setAviso(null);
+                setPaso(paso - 1);
+              }}
+              style={styles.boton}
+            >
+              Atrás
+            </Button>
+          ) : null}
+          <Button
+            contentStyle={styles.botonContenido}
+            disabled={enviando}
+            icon={ultimo ? "check" : undefined}
+            loading={enviando}
+            mode="contained"
+            onPress={siguiente}
+            style={styles.boton}
+          >
+            {ultimo ? "Finalizar" : paso === 3 ? "Pasar a firma" : "Siguiente"}
+          </Button>
+        </View>
+      </Surface>
+
+      <Buscador
+        onCerrar={() => setBuscador(null)}
+        onElegir={(clave) => {
+          setBuscador(null);
+          setParteElegida(Number(clave));
+        }}
+        opciones={partes
+          .filter((p) => !trabajos.some((t) => t.idEquipoDetalleSerie === p.idEquipoDetalleSerie))
+          .map((p) => ({
+            clave: String(p.idEquipoDetalleSerie),
+            titulo: p.refaccion,
+            detalle: variosEquipos ? p.equipo : undefined,
+          }))}
+        titulo="Agregar refacción"
+        vacio="Ya agregaste todas las refacciones de este servicio."
+        visible={buscador === "refaccion"}
+      />
+      <Buscador
+        onCerrar={() => setBuscador(null)}
+        onElegir={(clave) => agregarInsumo(Number(clave))}
+        opciones={captura.inventario
+          .filter((i) => i.cantidad > 0 && !insumos.some((x) => x.idRefaccion === i.idRefaccion))
+          .map((i) => ({ clave: String(i.idRefaccion), titulo: i.refaccion, detalle: `En tu inventario: ${i.cantidad}` }))}
+        titulo="Agregar insumo"
+        vacio="No tienes insumos disponibles en tu inventario."
+        visible={buscador === "insumo"}
+      />
+
+      <Portal>
+        <Dialog onDismiss={() => setParteElegida(null)} visible={parte !== null}>
+          <Dialog.Title>{parte?.refaccion}</Dialog.Title>
+          <Dialog.Content style={styles.acciones}>
+            <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+              ¿Qué le hiciste?
             </Text>
-          </Card>
-
-          {error ? <Text style={styles.inlineError}>{error}</Text> : null}
-
-          <View style={styles.footer}>
-            <Button
-              disabled={submitting}
-              label={submitting ? "Enviando reporte..." : "Finalizar servicio"}
-              onPress={confirmarFinalizacion}
-            />
-            <Button
-              disabled={submitting}
-              label="Volver"
-              onPress={() => router.back()}
-              variant="secondary"
-            />
-          </View>
-        </Screen>
-      </KeyboardAvoidingView>
-    </>
+            {ACCIONES.map((a) => (
+              <Button
+                contentStyle={styles.botonContenido}
+                icon={a.icono}
+                key={a.clave}
+                mode="contained-tonal"
+                onPress={() => agregarTrabajo(a.clave)}
+              >
+                {a.nombre}
+              </Button>
+            ))}
+          </Dialog.Content>
+        </Dialog>
+      </Portal>
+    </View>
   );
 }
 
-function SignatureCard({
-  label,
-  nameLabel,
-  namePlaceholder,
-  nameValue,
-  onClear,
-  onNameChange,
-  onSignature,
-  onSignatureBlur,
-  onSignatureFocus,
-  penColor,
-  signatureRef,
-  signed,
-}: {
-  label: string;
-  nameLabel: string;
-  namePlaceholder: string;
-  nameValue: string;
-  onClear: () => void;
-  onNameChange: (value: string) => void;
-  onSignature: (signature: string) => void;
-  onSignatureBlur: () => void;
-  onSignatureFocus: () => void;
-  penColor: string;
-  signatureRef: React.RefObject<SignatureViewRef | null>;
-  signed: boolean;
-}) {
+function Resumen({ titulo, children, onEditar }: { titulo: string; children: string; onEditar: () => void }) {
+  const { colors } = useTheme();
   return (
-    <Card style={styles.section}>
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>{label}</Text>
-        <Text style={[styles.signatureState, signed && styles.signatureStateOk]}>
-          {signed ? "Capturada" : "Pendiente"}
-        </Text>
-      </View>
-
-      <TextField
-        autoCapitalize="words"
-        label={nameLabel}
-        onChangeText={onNameChange}
-        placeholder={namePlaceholder}
-        value={nameValue}
-      />
-
-      <View
-        onTouchCancel={onSignatureBlur}
-        onTouchEnd={onSignatureBlur}
-        onTouchStart={onSignatureFocus}
-        style={styles.signatureBox}
-      >
-        <SignatureScreen
-          autoClear={false}
-          backgroundColor={colors.white}
-          clearText="Limpiar"
-          confirmText="Guardar"
-          descriptionText=""
-          onBegin={onSignatureFocus}
-          onEnd={onSignatureBlur}
-          onEmpty={() => Alert.alert("Firma vacia", "Captura la firma antes de guardar.")}
-          onOK={onSignature}
-          penColor={penColor}
-          ref={signatureRef}
-          webStyle={SIGNATURE_STYLE}
-        />
-      </View>
-
-      <View style={styles.signatureActions}>
-        <Button label="Limpiar firma" onPress={onClear} variant="secondary" />
-        <Button label="Guardar firma" onPress={() => signatureRef.current?.readSignature()} />
+    <Card mode="outlined" style={styles.card}>
+      <View style={styles.cardContenido}>
+        <View style={styles.cardCabecera}>
+          <Text style={[styles.cardTexto, { color: colors.onSurfaceVariant }]} variant="labelLarge">
+            {titulo}
+          </Text>
+          <Button compact onPress={onEditar}>
+            Editar
+          </Button>
+        </View>
+        <Text variant="bodyLarge">{children}</Text>
       </View>
     </Card>
   );
 }
 
-function buildPayload({
-  observaciones,
-  proximoMeses,
-  nombreCliente,
-  firmaCliente,
-  nombreTecnico,
-  firmaTecnico,
-}: {
-  observaciones: string;
-  proximoMeses: string;
-  nombreCliente: string;
-  firmaCliente: string | null;
-  nombreTecnico: string;
-  firmaTecnico: string | null;
-}): FinalizarServicioPayload {
-  const payload: FinalizarServicioPayload = {};
-  const cleanObservaciones = observaciones.trim();
-  const cleanNombreCliente = nombreCliente.trim();
-  const cleanNombreTecnico = nombreTecnico.trim();
-
-  if (cleanObservaciones) {
-    payload.ObservacionesDespues = cleanObservaciones;
-  }
-
-  if (proximoMeses) {
-    payload.ProximoServicioMeses = parseInt(proximoMeses, 10);
-  }
-
-  if (firmaCliente && cleanNombreCliente) {
-    payload.FirmaCliente = {
-      NombreFirmante: cleanNombreCliente,
-      FirmaData: firmaCliente,
-    };
-  }
-
-  if (firmaTecnico && cleanNombreTecnico) {
-    payload.FirmaTecnico = {
-      NombreFirmante: cleanNombreTecnico,
-      FirmaData: firmaTecnico,
-    };
-  }
-
-  return payload;
-}
-
-function InfoRow({
-  label,
-  value,
-}: {
-  label: string;
-  value?: string | number | null;
-}) {
-  return (
-    <View style={styles.infoRow}>
-      <Text style={styles.infoLabel}>{label}</Text>
-      <Text style={styles.infoValue}>{value || "No registrado"}</Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  keyboard: {
-    flex: 1,
-  },
-  centerState: {
+  centro: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    gap: spacing.md,
+    padding: 24,
+    gap: 16,
   },
-  stateText: {
-    color: colors.textMuted,
-    fontSize: 15,
-    fontWeight: "700",
-  },
-  errorTitle: {
-    color: colors.text,
-    fontSize: 22,
-    fontWeight: "900",
+  bloqueo: {
     textAlign: "center",
   },
-  errorText: {
-    color: colors.dangerText,
-    fontSize: 15,
-    fontWeight: "700",
-    lineHeight: 22,
-    textAlign: "center",
+  pantalla: {
+    flex: 1,
   },
-  header: {
-    gap: spacing.sm,
+  paso: {
+    marginTop: 16,
+    marginHorizontal: 16,
   },
-  kicker: {
-    color: colors.primary,
-    fontSize: 12,
-    fontWeight: "900",
-    letterSpacing: 1,
-    textTransform: "uppercase",
+  tituloPaso: {
+    marginHorizontal: 16,
+    marginBottom: 12,
   },
-  title: {
-    color: colors.text,
-    fontSize: 30,
-    fontWeight: "900",
-    lineHeight: 36,
+  contenido: {
+    paddingHorizontal: 16,
+    paddingBottom: 24,
   },
-  headerMeta: {
+  firmaPaso: {
+    flex: 1,
+    paddingHorizontal: 16,
+    paddingBottom: 8,
+  },
+  card: {
+    marginBottom: 12,
+  },
+  cardContenido: {
+    padding: 16,
+    paddingTop: 8,
+    gap: 8,
+  },
+  cardCabecera: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  cardTexto: {
+    flex: 1,
+    paddingTop: 8,
+  },
+  chips: {
     flexDirection: "row",
     flexWrap: "wrap",
-    alignItems: "center",
-    gap: spacing.sm,
+    gap: 8,
   },
-  typeText: {
-    color: colors.textMuted,
-    fontSize: 14,
-    fontWeight: "800",
-  },
-  section: {
-    gap: spacing.md,
-  },
-  sectionHeader: {
+  cantidad: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: spacing.md,
   },
-  sectionTitle: {
-    color: colors.text,
-    fontSize: 18,
-    fontWeight: "900",
+  campo: {
+    marginBottom: 16,
   },
-  infoRow: {
-    gap: spacing.xs,
-    paddingTop: spacing.sm,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
+  subtitulo: {
+    marginBottom: 8,
   },
-  infoLabel: {
-    color: colors.textMuted,
-    fontSize: 12,
-    fontWeight: "900",
-    textTransform: "uppercase",
-  },
-  infoValue: {
-    color: colors.text,
-    fontSize: 15,
-    fontWeight: "700",
-    lineHeight: 21,
-  },
-  textArea: {
-    minHeight: 120,
-  },
-  fieldLabel: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: "800",
-  },
-  optionGroup: {
-    gap: spacing.sm,
-  },
-  optionGrid: {
+  fechaHora: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    gap: spacing.sm,
+    gap: 8,
+    marginTop: 16,
   },
-  monthOption: {
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.md,
-    backgroundColor: colors.white,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+  fecha: {
+    flex: 1,
   },
-  monthOptionSelected: {
-    borderColor: colors.primary,
-    backgroundColor: colors.surfaceMuted,
+  botonContenido: {
+    height: 48,
   },
-  monthOptionText: {
-    color: colors.textMuted,
-    fontSize: 13,
-    fontWeight: "800",
+  barra: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
   },
-  monthOptionTextSelected: {
-    color: colors.primary,
+  aviso: {
+    paddingHorizontal: 0,
+    marginBottom: 4,
   },
-  signatureState: {
-    color: colors.warningText,
-    fontSize: 12,
-    fontWeight: "900",
-    textTransform: "uppercase",
-  },
-  signatureStateOk: {
-    color: colors.successText,
-  },
-  signatureBox: {
-    height: 190,
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.md,
-    backgroundColor: colors.white,
-  },
-  signatureActions: {
+  botones: {
     flexDirection: "row",
-    gap: spacing.sm,
+    gap: 8,
   },
-  summaryList: {
-    borderRadius: radius.md,
-    backgroundColor: colors.surfaceMuted,
-    padding: spacing.md,
-    gap: spacing.xs,
+  boton: {
+    flex: 1,
   },
-  summaryText: {
-    color: colors.text,
-    fontSize: 13,
-    fontWeight: "800",
-    lineHeight: 19,
+  acciones: {
+    gap: 8,
   },
-  noteText: {
-    color: colors.textMuted,
-    fontSize: 12,
-    fontWeight: "700",
-    lineHeight: 18,
+  exito: {
+    alignItems: "center",
+    padding: 24,
+    paddingTop: 48,
   },
-  inlineError: {
-    color: colors.dangerText,
-    fontSize: 14,
-    fontWeight: "800",
-    lineHeight: 20,
+  exitoIcono: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 24,
   },
-  footer: {
-    gap: spacing.md,
-    paddingBottom: spacing.md,
+  exitoTitulo: {
+    textAlign: "center",
   },
-  refaccionList: {
-    gap: spacing.xs,
+  exitoTexto: {
+    textAlign: "center",
+    marginTop: 4,
+    marginBottom: 24,
   },
-  refaccionItem: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: "700",
-    lineHeight: 20,
+  exitoCard: {
+    alignSelf: "stretch",
+    marginBottom: 12,
   },
 });

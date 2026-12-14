@@ -2,7 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const { spawn } = require('child_process');
 
-const API_PORT = process.env.API_PORT || '3000';
+const API_PORT = process.env.API_PORT || '3001';
 const forcedIp = process.env.EXPO_LAN_IP;
 
 function getLanIps() {

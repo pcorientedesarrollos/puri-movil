@@ -1,121 +1,124 @@
 import api from './api';
 
-export type ServicioEstatus =
-  | 'POR_CONFIRMAR'
-  | 'PENDIENTE'
-  | 'CONFIRMADO'
-  | 'EN_PROCESO'
-  | 'REALIZADO'
-  | 'CANCELADO';
+type Envelope<T> = { status: number; data: T };
 
+/** A row of GET /rutas/visitas: one scheduled service. */
 export type ServicioResumen = {
-  ServicioID: number;
-  TipoServicio: string;
-  FechaProgramada: string;
-  HoraProgramada: string | null;
-  Estatus: ServicioEstatus | string;
-  Cliente?: {
-    NombreComercio?: string | null;
-  } | null;
-  Sucursal?: {
-    NombreSucursal?: string | null;
-    Direccion?: string | null;
-    Latitud?: number | string | null;
-    Longitud?: number | string | null;
-  } | null;
-  Contrato?: {
-    NumeroContrato?: string | null;
-  } | null;
-  TotalEquipos?: number;
+  idServicioEquipo: number;
+  fechaServicio: string;
+  hora: string | null;
+  status: string;
+  tipoServicio: string;
+  idContrato: number;
+  cliente: string;
+  sucursal: string | null;
+  direccion: string | null;
+  latitud: number | null;
+  longitud: number | null;
+  idRuta: number | null;
+  nombreRuta: string | null;
+  ordenRuta: number | null;
 };
 
-export type EquipoServicio = {
-  EquipoServicioID?: number;
-  EquipoID?: number;
-  NumeroSerie?: string | null;
-  Modelo?: string | null;
-  Descripcion?: string | null;
-  Estado?: string | null;
-};
+/** Statuses a technician sees: confirmed work and what they already closed. */
+const ESTADOS_DEL_TECNICO = ['CONFIRMADO', 'REALIZADO'];
 
-export type ServicioDetalle = ServicioResumen & {
-  Notas?: string | null;
-  OrigenInventario?: string | null;
-  Cliente?: {
-    ClienteID?: number;
-    NombreComercio?: string | null;
-    Telefono?: string | null;
-    Contacto?: string | null;
-  } | null;
-  Sucursal?: {
-    SucursalID?: number;
-    NombreSucursal?: string | null;
-    Direccion?: string | null;
-    Telefono?: string | null;
-    Latitud?: number | string | null;
-    Longitud?: number | string | null;
-  } | null;
-  Tecnico?: {
-    TecnicoID?: number;
-    Nombre?: string | null;
-    Codigo?: string | null;
-    Telefono?: string | null;
-  } | null;
-  Equipos?: EquipoServicio[];
-};
-
-type ApiResponse<T> = { data?: T } | T;
-
-function unwrap<T>(payload: ApiResponse<T>): T | undefined {
-  if (payload && typeof payload === 'object' && 'data' in (payload as object)) {
-    return (payload as { data?: T }).data;
-  }
-  return payload as T;
-}
-
-export async function getServiciosByTecnico(tecnicoId: string) {
-  const { data } = await api.get<ApiResponse<ServicioResumen[]>>('/servicios', {
-    params: { tecnicoId },
+export async function getServiciosDelMes(idTecnico: string, anio: number, mes: number) {
+  const { data } = await api.get<Envelope<ServicioResumen[]>>('/rutas/visitas', {
+    params: { idTecnico, anio, mes, estado: 'TODOS' },
   });
-  const result = unwrap(data);
-  console.log('Servicios data', data);
-  console.log('Servicios response', result);
-  return Array.isArray(result) ? result : [];
+  return data.data.filter((s) => ESTADOS_DEL_TECNICO.includes(s.status));
 }
 
-export async function getServicio(id: number | string) {
-  const { data } = await api.get<ApiResponse<ServicioDetalle>>(`/servicios/${id}`);
-  return unwrap(data) as ServicioDetalle;
+export type Antiguedad = { fecha: string | null; dias: number; meses: number };
+
+/** GET /rutas/servicios/:id/orden: the same sheet technicians get printed. */
+export type OrdenServicio = {
+  idServicioEquipo: number;
+  tipoServicio: string;
+  status: string;
+  nombreTecnico: string | null;
+  fechaServicio: string | null;
+  hora: string | null;
+  idContrato: number;
+  tipoContrato: string | null;
+  cliente: string;
+  direccion: string | null;
+  contacto: {
+    nombre: string;
+    correo: string | null;
+    telefono: string | null;
+    observacion: string | null;
+  } | null;
+  equipos: {
+    nombreEquipo: string;
+    noSerie: string;
+    instalacion: Antiguedad | null;
+    refacciones: { pieza: string; cantidad: number | null; ultimoCambio: Antiguedad | null }[];
+  }[];
+  insumos: { pieza: string; cantidad: number | null }[];
+  observacionesAntes: string | null;
+  observacionesDespues: string | null;
+  motivoReprogramacion: string | null;
+};
+
+export async function getOrden(id: number | string) {
+  const { data } = await api.get<Envelope<OrdenServicio>>(`/rutas/servicios/${id}/orden`);
+  return data.data;
 }
 
-export type CambiarEstatusPayload = {
-  Estatus: ServicioEstatus;
+/** GET /rutas/servicios/:id/captura: what the report needs. */
+export type CapturaServicio = {
+  idServicioEquipo: number;
+  tipoServicio: string;
+  status: string;
+  fechaServicio: string | null;
+  cliente: string;
+  /** Why it can't be closed from the app; null = it can. */
+  bloqueo: string | null;
+  proximaFecha: string;
+  equipos: {
+    idEquipoSerie: number;
+    nombreEquipo: string;
+    noSerie: string;
+    refacciones: {
+      idEquipoDetalleSerie: number;
+      idRefaccion: number;
+      refaccion: string;
+      cantidadEquipo: number;
+    }[];
+  }[];
+  /** The technician's stock: parts and supplies come out of it. */
+  inventario: { idRefaccion: number; refaccion: string; cantidad: number }[];
+  observacionesAntes: string;
+  observaciones: string;
 };
 
-export async function cambiarEstatus(
-  id: number | string,
-  payload: CambiarEstatusPayload
-) {
-  const { data } = await api.patch(`/servicios/${id}/estatus`, payload);
-  return data;
+export async function getCaptura(id: number | string) {
+  const { data } = await api.get<Envelope<CapturaServicio>>(`/rutas/servicios/${id}/captura`);
+  return data.data;
 }
 
-export type FirmaServicioPayload = {
-  NombreFirmante: string;
-  FirmaData: string;
+export type Renglon = {
+  idEquipoSerie: number;
+  idEquipoDetalleSerie: number;
+  idRefaccion: number;
+  cambio: boolean;
+  cantidad: number | null;
+  limpieza: boolean;
+  verificacion: boolean;
 };
 
-export type FinalizarServicioPayload = {
-  ObservacionesDespues?: string;
-  ProximoServicioMeses?: number;
-  FirmaCliente?: FirmaServicioPayload;
-  FirmaTecnico?: FirmaServicioPayload;
+export type FinalizarPayload = {
+  renglones: Renglon[];
+  insumos: { idRefaccion: number; cantidad: number }[];
+  observacionesAntes: string;
+  observaciones: string;
+  proximo: { fecha: string; hora: string };
+  firma: { nombre: string; imagen: string };
 };
 
-export async function finalizarServicio(
-  id: number | string,
-  payload: FinalizarServicioPayload
-) {
-  const { data } = await api.post(`/servicios/${id}/finalizar`, payload);
+export async function finalizarServicio(id: number | string, payload: FinalizarPayload) {
+  const { data } = await api.post(`/rutas/servicios/${id}/finalizar`, payload);
   return data;
 }

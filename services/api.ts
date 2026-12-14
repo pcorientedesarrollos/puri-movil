@@ -6,9 +6,10 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 });
 
+// The server verifies the raw JWT in Authorization, without the "Bearer" prefix.
 api.interceptors.request.use(async (config) => {
   const token = await SecureStore.getItemAsync('token');
-  if (token) config.headers.Authorization = `Bearer ${token}`;
+  if (token) config.headers.Authorization = token;
   return config;
 });
 
