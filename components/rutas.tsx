@@ -99,11 +99,11 @@ export function IniciarRutaButton({ ruta, style }: { ruta: RutaTecnico; style?: 
         mode="contained"
         onPress={() => url && Linking.openURL(url)}
       >
-        {url ? "Iniciar ruta" : "Ruta completada"}
+        {url ? "Iniciar ruta" : "Sin ubicaciones"}
       </Button>
       {fueraDelEnlace > 0 ? (
         <Text style={[styles.aviso, { color: colors.onSurfaceVariant }]} variant="bodySmall">
-          Google Maps abre las primeras 10 paradas. Al terminarlas, vuelve a tocar Iniciar ruta.
+          Google Maps muestra las primeras 11 paradas de la ruta.
         </Text>
       ) : null}
     </View>

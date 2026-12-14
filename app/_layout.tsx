@@ -29,7 +29,6 @@ export default function RootLayout() {
             options={{ headerShown: false, title: "Tecnicos App" }}
           />
           <Stack.Screen name="servicio/[id]" options={{ title: "Servicio" }} />
-          <Stack.Screen name="ruta/[id]" options={{ title: "Ruta" }} />
           <Stack.Screen name="+not-found" options={{ title: "No encontrado" }} />
         </Stack>
       </PaperProvider>

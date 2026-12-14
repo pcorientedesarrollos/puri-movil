@@ -1,5 +1,5 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { router, useFocusEffect } from "expo-router";
+import { useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import {
@@ -163,15 +163,6 @@ function Paradas({ ruta }: { ruta: RutaTecnico }) {
 function Acciones({ ruta }: { ruta: RutaTecnico }) {
   return (
     <View style={styles.acciones}>
-      <Button
-        contentStyle={styles.botonContenido}
-        icon="map-outline"
-        mode="outlined"
-        onPress={() => router.push({ pathname: "/ruta/[id]", params: { id: String(ruta.idRuta) } })}
-        style={styles.boton}
-      >
-        Ver mapa
-      </Button>
       <IniciarRutaButton ruta={ruta} style={styles.boton} />
     </View>
   );

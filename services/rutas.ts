@@ -38,28 +38,27 @@ function ubicacionDe(parada: ParadaRuta) {
   return parada.direccion?.trim() || null;
 }
 
-// Google Maps URLs accept up to 9 waypoints plus the destination.
-const MAX_PARADAS_GOOGLE = 10;
+// Google Maps URLs accept an origin, up to 9 waypoints and the destination.
+const MAX_PARADAS_GOOGLE = 11;
 
 /**
- * Directions link from the technician's current location through the stops
- * still pending, in route order. Finished stops are left out so the link can be
- * opened again halfway through the day.
+ * Directions link for the route itself: it starts at the first stop, not at the
+ * technician's location, so Maps shows the time from stop to stop without the
+ * trip from the office to the first client.
  */
 export function enlaceGoogleMaps(ruta: RutaTecnico) {
   const ubicaciones = ruta.servicios
-    .filter((parada) => !estaRealizada(parada))
     .map(ubicacionDe)
     .filter((ubicacion): ubicacion is string => ubicacion !== null);
 
   const tramo = ubicaciones.slice(0, MAX_PARADAS_GOOGLE);
   if (tramo.length === 0) return { url: null, fueraDelEnlace: 0 };
 
-  const destino = tramo[tramo.length - 1];
-  const intermedias = tramo.slice(0, -1);
-  const params = [`api=1`, `travelmode=driving`, `destination=${encodeURIComponent(destino)}`];
-  if (intermedias.length > 0) {
-    params.push(`waypoints=${encodeURIComponent(intermedias.join('|'))}`);
+  const params = [`api=1`, `travelmode=driving`, `destination=${encodeURIComponent(tramo[tramo.length - 1])}`];
+  if (tramo.length > 1) {
+    params.push(`origin=${encodeURIComponent(tramo[0])}`);
+    const intermedias = tramo.slice(1, -1);
+    if (intermedias.length > 0) params.push(`waypoints=${encodeURIComponent(intermedias.join('|'))}`);
   }
 
   return {
