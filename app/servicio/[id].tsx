@@ -52,10 +52,6 @@ function haceCuanto(antiguedad: Antiguedad | null) {
   return `hace ${tiempo} · ${MESES_CORTOS[mes - 1]} ${anio}`;
 }
 
-function llamar(telefono: string) {
-  Linking.openURL(`tel:${telefono.replace(/[^\d+]/g, "")}`);
-}
-
 function comoLlegar(direccion: string | null, lat: number | null, lng: number | null) {
   const destino = lat !== null && lng !== null ? `${lat},${lng}` : direccion;
   if (!destino) return;
@@ -169,30 +165,17 @@ export default function ServicioDetalleScreen() {
           </Text>
         </View>
 
-        {telefono || puedeLlegar ? (
+        {puedeLlegar ? (
           <View style={styles.accionesRapidas}>
-            {telefono ? (
-              <Button
-                contentStyle={styles.botonContenido}
-                icon="phone"
-                mode="contained-tonal"
-                onPress={() => llamar(telefono)}
-                style={styles.botonRapido}
-              >
-                Llamar
-              </Button>
-            ) : null}
-            {puedeLlegar ? (
-              <Button
-                contentStyle={styles.botonContenido}
-                icon="navigation-variant"
-                mode="contained-tonal"
-                onPress={() => comoLlegar(orden.direccion, latitud, longitud)}
-                style={styles.botonRapido}
-              >
-                Cómo llegar
-              </Button>
-            ) : null}
+            <Button
+              contentStyle={styles.botonContenido}
+              icon="navigation-variant"
+              mode="contained-tonal"
+              onPress={() => comoLlegar(orden.direccion, latitud, longitud)}
+              style={styles.botonRapido}
+            >
+              Cómo llegar
+            </Button>
           </View>
         ) : null}
 
