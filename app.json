@@ -58,6 +58,12 @@
         "projectId": "4084d9e6-276e-4456-97f2-2d95f47cfdc2"
       }
     },
-    "owner": "joeadmin"
+    "owner": "joeadmin",
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/4084d9e6-276e-4456-97f2-2d95f47cfdc2"
+    }
   }
 }

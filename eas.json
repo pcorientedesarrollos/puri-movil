@@ -10,7 +10,8 @@
       "environment": "development",
       "env": {
         "EXPO_PUBLIC_API_URL": "http://10.0.2.2:3000"
-      }
+      },
+      "channel": "development"
     },
     "preview": {
       "distribution": "internal",
@@ -23,14 +24,16 @@
       },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://server-admin-purifreze-dev.up.railway.app"
-      }
+      },
+      "channel": "preview"
     },
     "production": {
       "environment": "production",
       "autoIncrement": true,
       "env": {
         "EXPO_PUBLIC_API_URL": "https://server-admin-purifreze-dev.up.railway.app"
-      }
+      },
+      "channel": "production"
     }
   }
 }

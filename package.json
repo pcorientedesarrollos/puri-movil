@@ -12,7 +12,8 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "build:android:preview": "npx eas-cli build --platform android --profile preview",
-    "build:android:production": "npx eas-cli build --platform android --profile production"
+    "build:android:production": "npx eas-cli build --platform android --profile production",
+    "update:preview": "EXPO_PUBLIC_API_URL=https://server-admin-purifreze-dev.up.railway.app npx -y eas-cli@latest update --channel preview --environment preview"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.3",
@@ -32,6 +33,7 @@
     "expo-status-bar": "~58.0.6",
     "expo-symbols": "~58.0.5",
     "expo-system-ui": "~58.0.7",
+    "expo-updates": "~58.0.23",
     "expo-web-browser": "~58.1.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
