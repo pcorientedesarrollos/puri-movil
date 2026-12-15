@@ -2,6 +2,7 @@ import { Stack } from "expo-router";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { PaperProvider } from "react-native-paper";
 
+import { AvisoActualizacion } from "@/components/aviso-actualizacion";
 import { theme } from "@/constants/theme";
 
 export default function RootLayout() {
@@ -31,6 +32,7 @@ export default function RootLayout() {
           <Stack.Screen name="servicio/[id]" options={{ title: "Servicio" }} />
           <Stack.Screen name="+not-found" options={{ title: "No encontrado" }} />
         </Stack>
+        <AvisoActualizacion />
       </PaperProvider>
     </GestureHandlerRootView>
   );
