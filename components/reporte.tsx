@@ -39,7 +39,7 @@ export function Stepper({
 
 export type Opcion = { clave: string; titulo: string; detalle?: string };
 
-function normalizar(texto: string) {
+export function normalizar(texto: string) {
   return texto.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 }
 
