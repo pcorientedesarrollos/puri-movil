@@ -121,6 +121,10 @@ export default function ServicioDetalleScreen() {
   const latitud = aNumero(lat);
   const longitud = aNumero(lng);
   const pendiente = orden.status === "CONFIRMADO";
+  // The server only finalizes these types; installations need the ERP's equipment workflow.
+  const reportable = ["MANTENIMIENTO", "REPORTE_FALLA"].includes(
+    String(orden.tipoServicio ?? "").toUpperCase()
+  );
   const estado = estadoDe(orden.status);
   const telefono = orden.contacto?.telefono ?? null;
   const puedeLlegar = Boolean(orden.direccion) || (latitud !== null && longitud !== null);
@@ -305,14 +309,25 @@ export default function ServicioDetalleScreen() {
 
       {pendiente ? (
         <Surface elevation={2} style={[styles.barraAccion, { paddingBottom: insets.bottom + 12 }]}>
-          <Button
-            contentStyle={styles.botonContenido}
-            icon="clipboard-check-outline"
-            mode="contained"
-            onPress={() => router.push(`/servicio/${id}/reporte`)}
-          >
-            Hacer reporte
-          </Button>
+          {reportable ? (
+            <Button
+              contentStyle={styles.botonContenido}
+              icon="clipboard-check-outline"
+              mode="contained"
+              onPress={() => router.push(`/servicio/${id}/reporte`)}
+            >
+              Hacer reporte
+            </Button>
+          ) : (
+            <View style={styles.avisoOficina}>
+              <MaterialCommunityIcons color={colors.onSurfaceVariant} name="office-building-outline" size={24} />
+              <Text style={{ color: colors.onSurfaceVariant, flex: 1 }} variant="bodyLarge">
+                {String(orden.tipoServicio ?? "").toUpperCase() === "INSTALACION"
+                  ? "Las instalaciones se registran en oficina"
+                  : "Este servicio se registra en oficina"}
+              </Text>
+            </View>
+          )}
         </Surface>
       ) : null}
     </View>
@@ -351,6 +366,12 @@ const styles = StyleSheet.create({
   },
   reintentar: {
     marginTop: 16,
+  },
+  avisoOficina: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    minHeight: 48,
   },
   pantalla: {
     flex: 1,
