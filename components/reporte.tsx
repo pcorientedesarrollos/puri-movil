@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { FlatList, StyleSheet, View } from "react-native";
+import { FlatList, Keyboard, StyleSheet, View } from "react-native";
 import { Button, Divider, IconButton, Modal, Portal, Searchbar, Text, TouchableRipple, useTheme } from "react-native-paper";
 import SignatureScreen, { SignatureViewRef } from "react-native-signature-canvas";
 
@@ -131,6 +131,10 @@ const ESTILO_FIRMA = `
   body, html { width: 100%; height: 100%; }
 `;
 
+// The library sizes the canvas only on load; when the keyboard resizes the pad,
+// the canvas no longer matches its box and strokes stop registering.
+const REDIMENSIONAR_CON_LA_VISTA = `window.addEventListener("resize", resizeCanvas); true;`;
+
 /** The stroke is saved on every lift of the finger: there is no "save" step. */
 export function FirmaPad({ onFirma }: { onFirma: (imagen: string | null) => void }) {
   const { colors } = useTheme();
@@ -143,12 +147,14 @@ export function FirmaPad({ onFirma }: { onFirma: (imagen: string | null) => void
           autoClear={false}
           backgroundColor="#ffffff"
           descriptionText=""
+          onBegin={Keyboard.dismiss}
           onEmpty={() => onFirma(null)}
           onEnd={() => firma.current?.readSignature()}
           onOK={onFirma}
           penColor="#191C20"
           ref={firma}
           webStyle={ESTILO_FIRMA}
+          webviewProps={{ injectedJavaScript: REDIMENSIONAR_CON_LA_VISTA }}
         />
       </View>
       <Button
