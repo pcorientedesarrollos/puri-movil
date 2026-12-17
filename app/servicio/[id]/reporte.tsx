@@ -3,7 +3,7 @@ import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/d
 import { AxiosError } from "axios";
 import { router, Stack, useLocalSearchParams, usePreventRemove } from "expo-router";
 import { useEffect, useState } from "react";
-import { Platform, ScrollView, StyleSheet, View } from "react-native";
+import { Image, Platform, ScrollView, StyleSheet, View } from "react-native";
 import {
   ActivityIndicator,
   Button,
@@ -25,7 +25,16 @@ import { Buscador, FirmaPad, Stepper } from "@/components/reporte";
 import { fechaLarga } from "@/services/rutas";
 import { CapturaServicio, finalizarServicio, getCaptura } from "@/services/servicios";
 
-const PASOS = ["Refacciones", "Insumos", "Observaciones y próximo servicio", "Resumen", "Firma del cliente"];
+const PASOS = [
+  "Refacciones",
+  "Insumos",
+  "Observaciones y próximo servicio",
+  "Resumen",
+  "Firma del cliente",
+  "Confirmar servicio",
+];
+const PASO_FIRMA = 4;
+const PASO_CONFIRMAR = 5;
 const PROXIMO_EN_MESES = [1, 2, 3, 4, 6, 12];
 
 type Accion = "cambio" | "limpieza" | "verificacion";
@@ -113,11 +122,15 @@ export default function ReporteScreen() {
       );
   }, [id]);
 
-  // Back (header or phone button) goes to the previous step instead of leaving the report.
-  const liberarSalida = usePreventRemove(paso > 0, () => {
+  function retroceder() {
     setAviso(null);
-    setPaso((actual) => actual - 1);
-  });
+    // The signature pad remounts blank, so the stored signature must go with it.
+    if (paso === PASO_CONFIRMAR) setFirma(null);
+    setPaso(paso - 1);
+  }
+
+  // Back (header or phone button) goes to the previous step instead of leaving the report.
+  const liberarSalida = usePreventRemove(paso > 0, retroceder);
 
   if (!captura) {
     return (
@@ -265,7 +278,7 @@ export default function ReporteScreen() {
       return "Agrega al menos una refacción o un insumo.";
     }
     if (paso === 2 && (!proximaFecha || !proximaHora)) return "Elige la fecha y la hora del próximo servicio.";
-    if (paso === 4) {
+    if (paso === PASO_FIRMA) {
       if (!nombreFirma.trim()) return "Escribe el nombre de quien recibe.";
       if (!firma) return "Falta la firma del cliente.";
     }
@@ -378,7 +391,7 @@ export default function ReporteScreen() {
         {PASOS[paso]}
       </Text>
 
-      {paso === 4 ? (
+      {paso === PASO_FIRMA ? (
         <View style={styles.firmaPaso}>
           <TextInput
             autoCapitalize="words"
@@ -591,6 +604,39 @@ export default function ReporteScreen() {
               </Resumen>
             </>
           ) : null}
+
+          {paso === PASO_CONFIRMAR ? (
+            <>
+              <Resumen titulo="Cliente">{captura.cliente}</Resumen>
+              <Resumen titulo="Refacciones">
+                {trabajos.length === 0 ? "Ninguna" : trabajos.map((t) => `${t.nombre}: ${accionesTexto(t)}`).join("\n")}
+              </Resumen>
+              <Resumen titulo="Insumos">
+                {insumos.length === 0 ? "Ninguno" : insumos.map((i) => `${i.nombre} × ${i.cantidad}`).join("\n")}
+              </Resumen>
+              <Resumen titulo="Observaciones antes del servicio">
+                {captura.observacionesAntes?.trim() || "Sin observaciones"}
+              </Resumen>
+              <Resumen titulo="Observaciones después del servicio">
+                {observaciones.trim() || "Sin observaciones"}
+              </Resumen>
+              <Card mode="outlined" style={styles.card}>
+                <View style={styles.cardContenido}>
+                  <Text style={[styles.firmaEtiqueta, { color: colors.onSurfaceVariant }]} variant="labelLarge">
+                    Firma del cliente
+                  </Text>
+                  {firma ? (
+                    <Image
+                      resizeMode="contain"
+                      source={{ uri: firma }}
+                      style={[styles.firmaImagen, { borderColor: colors.outlineVariant }]}
+                    />
+                  ) : null}
+                  <Text variant="bodyLarge">{nombreFirma.trim()}</Text>
+                </View>
+              </Card>
+            </>
+          ) : null}
         </ScrollView>
       )}
 
@@ -606,10 +652,7 @@ export default function ReporteScreen() {
               contentStyle={styles.botonContenido}
               disabled={enviando}
               mode="outlined"
-              onPress={() => {
-                setAviso(null);
-                setPaso(paso - 1);
-              }}
+              onPress={retroceder}
               style={styles.boton}
             >
               Atrás
@@ -624,7 +667,7 @@ export default function ReporteScreen() {
             onPress={siguiente}
             style={styles.boton}
           >
-            {ultimo ? "Finalizar" : paso === 3 ? "Pasar a firma" : "Siguiente"}
+            {ultimo ? "Confirmar" : paso === 3 ? "Pasar a firma" : "Siguiente"}
           </Button>
         </View>
       </Surface>
@@ -682,7 +725,7 @@ export default function ReporteScreen() {
   );
 }
 
-function Resumen({ titulo, children, onEditar }: { titulo: string; children: string; onEditar: () => void }) {
+function Resumen({ titulo, children, onEditar }: { titulo: string; children: string; onEditar?: () => void }) {
   const { colors } = useTheme();
   return (
     <Card mode="outlined" style={styles.card}>
@@ -691,9 +734,11 @@ function Resumen({ titulo, children, onEditar }: { titulo: string; children: str
           <Text style={[styles.cardTexto, { color: colors.onSurfaceVariant }]} variant="labelLarge">
             {titulo}
           </Text>
-          <Button compact onPress={onEditar}>
-            Editar
-          </Button>
+          {onEditar ? (
+            <Button compact onPress={onEditar}>
+              Editar
+            </Button>
+          ) : null}
         </View>
         <Text variant="bodyLarge">{children}</Text>
       </View>
@@ -792,6 +837,15 @@ const styles = StyleSheet.create({
   },
   acciones: {
     gap: 8,
+  },
+  firmaEtiqueta: {
+    paddingTop: 8,
+  },
+  firmaImagen: {
+    height: 160,
+    borderWidth: 1,
+    borderRadius: 12,
+    backgroundColor: "#ffffff",
   },
   exito: {
     alignItems: "center",
