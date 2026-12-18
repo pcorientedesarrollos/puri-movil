@@ -54,7 +54,13 @@ export type OrdenServicio = {
     nombreEquipo: string;
     noSerie: string;
     instalacion: Antiguedad | null;
-    refacciones: { pieza: string; cantidad: number | null; ultimoCambio: Antiguedad | null }[];
+    refacciones: {
+      pieza: string;
+      cantidad: number | null;
+      ultimoCambio: Antiguedad | null;
+      /** Checked in Status global; missing on servers that predate it. */
+      visible?: boolean;
+    }[];
   }[];
   insumos: { pieza: string; cantidad: number | null }[];
   observacionesAntes: string | null;
@@ -94,8 +100,8 @@ export type CapturaServicio = {
       visible?: boolean;
     }[];
   }[];
-  /** The technician's stock: parts and supplies come out of it. */
-  inventario: { idRefaccion: number; refaccion: string; cantidad: number }[];
+  /** Every part in the catalog; supplies are picked from here. */
+  catalogo: { idRefaccion: number; refaccion: string }[];
   observacionesAntes: string;
   observaciones: string;
 };
@@ -118,6 +124,10 @@ export type Renglon = {
 export type FinalizarPayload = {
   /** Installations only. */
   equiposInstalados?: number[];
+  /** Parts put on a unit that didn't have them. */
+  piezasInstaladas: { idEquipoSerie: number; idRefaccion: number; cantidad: number }[];
+  /** Parts taken off a unit (idEquipoDetalleSerie). */
+  piezasRetiradas: number[];
   renglones: Renglon[];
   insumos: { idRefaccion: number; cantidad: number }[];
   observacionesAntes: string;

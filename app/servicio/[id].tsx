@@ -67,6 +67,8 @@ export default function ServicioDetalleScreen() {
   const [orden, setOrden] = useState<OrdenServicio | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [recargando, setRecargando] = useState(false);
+  /** Units (by position) showing every part, not just the Status global ones. */
+  const [desplegados, setDesplegados] = useState<number[]>([]);
 
   const cargar = useCallback(
     () =>
@@ -222,34 +224,58 @@ export default function ServicioDetalleScreen() {
             Sin equipos asignados
           </Text>
         ) : null}
-        {orden.equipos.map((equipo, index) => (
-          <Card key={`${equipo.noSerie}-${index}`} mode="outlined" style={styles.card}>
-            <Card.Content>
-              <Text variant="titleMedium">{equipo.nombreEquipo}</Text>
-              <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
-                {equipo.noSerie ? `Serie ${equipo.noSerie} · ` : ""}Instalado {haceCuanto(equipo.instalacion)}
-              </Text>
-            </Card.Content>
-            {equipo.refacciones.length > 0 ? (
-              <View>
-                <Divider style={styles.divisor} />
-                {equipo.refacciones.map((refaccion, j) => (
-                  <View key={j} style={styles.renglon}>
-                    <View style={styles.renglonTexto}>
-                      <Text variant="bodyLarge">{refaccion.pieza}</Text>
-                      <Text style={{ color: colors.error, fontWeight: "bold" }} variant="bodySmall">
-                        Último cambio {haceCuanto(refaccion.ultimoCambio)}
+        {orden.equipos.map((equipo, index) => {
+          // Older servers don't send `visible`: those parts count as Status global.
+          const principales = equipo.refacciones.filter((r) => r.visible !== false);
+          const resto = equipo.refacciones.filter((r) => r.visible === false);
+          const desplegado = desplegados.includes(index);
+          const mostradas = desplegado ? [...principales, ...resto] : principales;
+          return (
+            <Card key={`${equipo.noSerie}-${index}`} mode="outlined" style={styles.card}>
+              <Card.Content>
+                <Text variant="titleMedium">{equipo.nombreEquipo}</Text>
+                <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+                  {equipo.noSerie ? `Serie ${equipo.noSerie} · ` : ""}Instalado {haceCuanto(equipo.instalacion)}
+                </Text>
+              </Card.Content>
+              {equipo.refacciones.length > 0 ? (
+                <View>
+                  <Divider style={styles.divisor} />
+                  {mostradas.map((refaccion, j) => (
+                    <View key={j} style={styles.renglon}>
+                      <View style={styles.renglonTexto}>
+                        <Text variant="bodyLarge">{refaccion.pieza}</Text>
+                        <Text style={{ color: colors.error, fontWeight: "bold" }} variant="bodySmall">
+                          Último cambio {haceCuanto(refaccion.ultimoCambio)}
+                        </Text>
+                      </View>
+                      <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+                        × {refaccion.cantidad ?? "—"}
                       </Text>
                     </View>
-                    <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
-                      × {refaccion.cantidad ?? "—"}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-          </Card>
-        ))}
+                  ))}
+                  {resto.length > 0 ? (
+                    <Button
+                      icon={desplegado ? "chevron-up" : "chevron-down"}
+                      onPress={() =>
+                        setDesplegados((actual) =>
+                          desplegado ? actual.filter((x) => x !== index) : [...actual, index]
+                        )
+                      }
+                      style={styles.verMas}
+                    >
+                      {desplegado
+                        ? "Ver menos"
+                        : principales.length === 0
+                          ? `Ver refacciones (${resto.length})`
+                          : `Ver ${resto.length} más`}
+                    </Button>
+                  ) : null}
+                </View>
+              ) : null}
+            </Card>
+          );
+        })}
 
         {orden.insumos.length > 0 ? (
           <View>
@@ -407,6 +433,11 @@ const styles = StyleSheet.create({
   },
   divisor: {
     marginTop: 16,
+  },
+  verMas: {
+    alignSelf: "flex-start",
+    marginHorizontal: 8,
+    marginBottom: 8,
   },
   renglon: {
     flexDirection: "row",

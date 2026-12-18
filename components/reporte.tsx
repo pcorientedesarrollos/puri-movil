@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { Keyboard, SectionList, StyleSheet, View } from "react-native";
 import { Button, Divider, IconButton, Modal, Portal, Searchbar, Text, TouchableRipple, useTheme } from "react-native-paper";
 import SignatureScreen, { SignatureViewRef } from "react-native-signature-canvas";
@@ -60,36 +60,65 @@ export function Buscador({
   onElegir: (clave: string) => void;
   onCerrar: () => void;
 }) {
+  // Mounting the list only while open lets each search start empty with no reset step.
+  return visible ? <BuscadorAbierto {...{ titulo, opciones, vacio, onElegir, onCerrar }} /> : null;
+}
+
+function BuscadorAbierto({
+  titulo,
+  opciones,
+  vacio,
+  onElegir,
+  onCerrar,
+}: {
+  titulo: string;
+  opciones: Opcion[];
+  vacio: string;
+  onElegir: (clave: string) => void;
+  onCerrar: () => void;
+}) {
   const { colors } = useTheme();
   const [busqueda, setBusqueda] = useState("");
   const filtro = normalizar(busqueda.trim());
-  const visibles = filtro
-    ? opciones.filter((o) => normalizar(`${o.titulo} ${o.detalle ?? ""}`).includes(filtro))
-    : opciones;
-  const secciones: { titulo?: string; data: Opcion[] }[] = [];
-  for (const opcion of visibles) {
-    const seccion = secciones.find((s) => s.titulo === opcion.grupo);
-    if (seccion) seccion.data.push(opcion);
-    else secciones.push({ titulo: opcion.grupo, data: [opcion] });
-  }
 
-  function cerrar() {
-    setBusqueda("");
-    onCerrar();
-  }
+  // The catalog can hold thousands of parts: normalize once, not on every keystroke.
+  const indice = useMemo(
+    () => opciones.map((o) => ({ opcion: o, texto: normalizar(`${o.titulo} ${o.detalle ?? ""}`) })),
+    [opciones]
+  );
+  const secciones = useMemo(() => {
+    const lista: { titulo?: string; data: Opcion[] }[] = [];
+    const porGrupo = new Map<string | undefined, Opcion[]>();
+    for (const { opcion, texto } of indice) {
+      if (filtro && !texto.includes(filtro)) continue;
+      const data = porGrupo.get(opcion.grupo);
+      if (data) data.push(opcion);
+      else {
+        const nueva = [opcion];
+        porGrupo.set(opcion.grupo, nueva);
+        lista.push({ titulo: opcion.grupo, data: nueva });
+      }
+    }
+    return lista;
+  }, [indice, filtro]);
+
+  const renderItem = useCallback(
+    ({ item }: { item: Opcion }) => <FilaOpcion onElegir={onElegir} opcion={item} />,
+    [onElegir]
+  );
 
   return (
     <Portal>
       <Modal
         contentContainerStyle={[styles.buscador, { backgroundColor: colors.surface }]}
-        onDismiss={cerrar}
-        visible={visible}
+        onDismiss={onCerrar}
+        visible
       >
         <View style={styles.buscadorCabecera}>
           <Text style={styles.buscadorTitulo} variant="titleLarge">
             {titulo}
           </Text>
-          <IconButton accessibilityLabel="Cerrar" icon="close" onPress={cerrar} />
+          <IconButton accessibilityLabel="Cerrar" icon="close" onPress={onCerrar} />
         </View>
         <Searchbar
           onChangeText={setBusqueda}
@@ -104,8 +133,11 @@ export function Buscador({
               {opciones.length === 0 ? vacio : "Sin resultados"}
             </Text>
           }
+          initialNumToRender={15}
           keyExtractor={(o) => o.clave}
           keyboardShouldPersistTaps="handled"
+          maxToRenderPerBatch={15}
+          renderItem={renderItem}
           renderSectionHeader={({ section }) =>
             section.titulo ? (
               <Text
@@ -117,29 +149,34 @@ export function Buscador({
             ) : null
           }
           sections={secciones}
-          renderItem={({ item }) => (
-            <TouchableRipple
-              onPress={() => {
-                setBusqueda("");
-                onElegir(item.clave);
-              }}
-              style={styles.opcion}
-            >
-              <View>
-                <Text variant="bodyLarge">{item.titulo}</Text>
-                {item.detalle ? (
-                  <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
-                    {item.detalle}
-                  </Text>
-                ) : null}
-              </View>
-            </TouchableRipple>
-          )}
+          windowSize={5}
         />
       </Modal>
     </Portal>
   );
 }
+
+const FilaOpcion = memo(function FilaOpcion({
+  opcion,
+  onElegir,
+}: {
+  opcion: Opcion;
+  onElegir: (clave: string) => void;
+}) {
+  const { colors } = useTheme();
+  return (
+    <TouchableRipple onPress={() => onElegir(opcion.clave)} style={styles.opcion}>
+      <View>
+        <Text variant="bodyLarge">{opcion.titulo}</Text>
+        {opcion.detalle ? (
+          <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+            {opcion.detalle}
+          </Text>
+        ) : null}
+      </View>
+    </TouchableRipple>
+  );
+});
 
 const ESTILO_FIRMA = `
   .m-signature-pad { box-shadow: none; border: none; }

@@ -2,7 +2,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import { AxiosError } from "axios";
 import { router, Stack, useLocalSearchParams, usePreventRemove } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Image, Platform, ScrollView, StyleSheet, View } from "react-native";
 import {
   ActivityIndicator,
@@ -37,12 +37,18 @@ const PASOS = [
 const PASO_FIRMA = 4;
 const PASO_CONFIRMAR = 5;
 const PROXIMO_EN_MESES = [1, 2, 3, 4, 6, 12];
+const CANTIDAD_MAXIMA = 99;
 
-type Accion = "cambio" | "limpieza" | "verificacion";
+type Accion = "cambio" | "limpieza" | "verificacion" | "retirar";
 const ACCIONES: { clave: Accion; nombre: string; icono: string }[] = [
   { clave: "cambio", nombre: "Cambio", icono: "swap-horizontal" },
   { clave: "limpieza", nombre: "Limpieza", icono: "water-outline" },
-  { clave: "verificacion", nombre: "Verificación", icono: "check-circle-outline" },
+  {
+    clave: "verificacion",
+    nombre: "Verificación",
+    icono: "check-circle-outline",
+  },
+  { clave: "retirar", nombre: "Desinstalar", icono: "minus-circle-outline" },
 ];
 
 /** What was done to one part of one unit. */
@@ -57,6 +63,17 @@ type Trabajo = {
   cambio: boolean;
   limpieza: boolean;
   verificacion: boolean;
+  /** Taken off the unit; excludes the other actions. */
+  retirar: boolean;
+  cantidad: number;
+};
+
+/** A part the unit didn't have, put on during the visit. */
+type PiezaNueva = {
+  idEquipoSerie: number;
+  idRefaccion: number;
+  nombre: string;
+  equipo: string | null;
   cantidad: number;
 };
 
@@ -88,6 +105,26 @@ function accionesTexto(trabajo: Trabajo) {
     .join(" · ");
 }
 
+/** One block per unit when the parts carry their unit's name. */
+function refaccionesTexto(trabajos: Trabajo[], nuevas: PiezaNueva[]) {
+  const lineas = [
+    ...trabajos.map((t) => ({
+      equipo: t.equipo,
+      texto: `${t.nombre}: ${accionesTexto(t)}`,
+    })),
+    ...nuevas.map((n) => ({
+      equipo: n.equipo,
+      texto: `${n.nombre}: Instalada × ${n.cantidad}`,
+    })),
+  ];
+  if (lineas.length === 0) return "Ninguna";
+  const grupos = new Map<string | null, string[]>();
+  lineas.forEach((l) => grupos.set(l.equipo, [...(grupos.get(l.equipo) ?? []), l.texto]));
+  return [...grupos]
+    .map(([equipo, textos]) => (equipo ? [equipo, ...textos.map((t) => `   ${t}`)] : textos).join("\n"))
+    .join("\n\n");
+}
+
 export default function ReporteScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { colors } = useTheme();
@@ -98,19 +135,32 @@ export default function ReporteScreen() {
   const [paso, setPaso] = useState(0);
   const [instalados, setInstalados] = useState<number[]>([]);
   const [trabajos, setTrabajos] = useState<Trabajo[]>([]);
+  const [nuevas, setNuevas] = useState<PiezaNueva[]>([]);
+  const [piezaNueva, setPiezaNueva] = useState<{
+    idRefaccion: number;
+    nombre: string;
+  } | null>(null);
   const [insumos, setInsumos] = useState<Insumo[]>([]);
   const [observaciones, setObservaciones] = useState("");
   const [proximaFecha, setProximaFecha] = useState("");
   const [proximaHora, setProximaHora] = useState("09:00");
   const [nombreFirma, setNombreFirma] = useState("");
   const [firma, setFirma] = useState<string | null>(null);
-  const [buscador, setBuscador] = useState<"refaccion" | "insumo" | null>(null);
+  const [buscador, setBuscador] = useState<"refaccion" | "nueva" | "insumo" | null>(null);
   const [parteElegida, setParteElegida] = useState<number | null>(null);
   const [selectorIos, setSelectorIos] = useState<"date" | "time" | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [enviado, setEnviado] = useState(false);
 
+  const opcionesCatalogo = useMemo(
+    () => (captura?.catalogo ?? []).map((i) => ({ clave: String(i.idRefaccion), titulo: i.refaccion })),
+    [captura]
+  );
+  const opcionesInsumo = useMemo(() => {
+    const elegidos = new Set(insumos.map((i) => String(i.idRefaccion)));
+    return opcionesCatalogo.filter((o) => !elegidos.has(o.clave));
+  }, [opcionesCatalogo, insumos]);
 
   useEffect(() => {
     getCaptura(id)
@@ -124,7 +174,7 @@ export default function ReporteScreen() {
         setProximaFecha(data.proximaFecha ?? "");
       })
       .catch((err: AxiosError<{ message?: string }>) =>
-        setErrorCarga(err.response?.data?.message ?? "No se pudo cargar el reporte.")
+        setErrorCarga(err.response?.data?.message ?? "No se pudo cargar el reporte."),
       );
   }, [id]);
 
@@ -178,34 +228,24 @@ export default function ReporteScreen() {
       .map(nombreEquipo)
       .join("\n") || "Ninguno";
 
-  // ---- Inventory: part changes and supplies come out of the same stock ----
-  function existencia(idRefaccion: number) {
-    return captura?.inventario.find((i) => i.idRefaccion === idRefaccion)?.cantidad ?? 0;
-  }
-
-  function usado(idRefaccion: number, excepto: string) {
-    const enCambios = trabajos
-      .filter((t) => t.cambio && t.idRefaccion === idRefaccion && `r${t.idEquipoDetalleSerie}` !== excepto)
-      .reduce((total, t) => total + t.cantidad, 0);
-    const enInsumos = insumos
-      .filter((i) => i.idRefaccion === idRefaccion && `i${i.idRefaccion}` !== excepto)
-      .reduce((total, i) => total + i.cantidad, 0);
-    return enCambios + enInsumos;
-  }
-
-  function disponible(idRefaccion: number, clave: string) {
-    return existencia(idRefaccion) - usado(idRefaccion, clave);
-  }
-
   // ---- Parts ----
   const partes = captura.equipos.flatMap((equipo) =>
     equipo.refacciones.map((r) => ({
       ...r,
       idEquipoSerie: equipo.idEquipoSerie,
       equipo: nombreEquipo(equipo),
-    }))
+    })),
   );
   const parte = partes.find((p) => p.idEquipoDetalleSerie === parteElegida) ?? null;
+  const ordenDeEquipo = (idEquipoSerie: number) => captura.equipos.findIndex((e) => e.idEquipoSerie === idEquipoSerie);
+  /** With several units, the chosen parts are shown under their unit, like the admin does. */
+  const gruposPorEquipo = (variosEquipos ? captura.equipos : [null])
+    .map((equipo) => ({
+      equipo,
+      trabajos: trabajos.filter((t) => !equipo || t.idEquipoSerie === equipo.idEquipoSerie),
+      nuevas: nuevas.filter((n) => !equipo || n.idEquipoSerie === equipo.idEquipoSerie),
+    }))
+    .filter((g) => g.trabajos.length > 0 || g.nuevas.length > 0);
 
   function agregarTrabajo(accion: Accion) {
     if (!parte) return;
@@ -221,6 +261,7 @@ export default function ReporteScreen() {
         cambio: accion === "cambio",
         limpieza: accion === "limpieza",
         verificacion: accion === "verificacion",
+        retirar: accion === "retirar",
         cantidad: 1,
       },
     ]);
@@ -230,14 +271,60 @@ export default function ReporteScreen() {
 
   function editarTrabajo(idEquipoDetalleSerie: number, cambios: Partial<Trabajo>) {
     setTrabajos((actual) =>
-      actual.map((t) => (t.idEquipoDetalleSerie === idEquipoDetalleSerie ? { ...t, ...cambios } : t))
+      actual.map((t) => (t.idEquipoDetalleSerie === idEquipoDetalleSerie ? { ...t, ...cambios } : t)),
     );
     setAviso(null);
   }
 
+  /** Removing a part rules out working on it, and the other way around. */
+  function alternarAccion(t: Trabajo, accion: Accion) {
+    if (t[accion]) return editarTrabajo(t.idEquipoDetalleSerie, { [accion]: false });
+    if (accion === "retirar") {
+      return editarTrabajo(t.idEquipoDetalleSerie, {
+        retirar: true,
+        cambio: false,
+        limpieza: false,
+        verificacion: false,
+      });
+    }
+    editarTrabajo(t.idEquipoDetalleSerie, { [accion]: true, retirar: false });
+  }
+
+  // ---- New parts ----
+  function instalarPieza(idEquipoSerie: number, pieza: { idRefaccion: number; nombre: string }) {
+    const equipo = captura?.equipos.find((e) => e.idEquipoSerie === idEquipoSerie);
+    setPiezaNueva(null);
+    setAviso(null);
+    if (!equipo) return;
+    setNuevas((actual) =>
+      actual.some((n) => n.idEquipoSerie === idEquipoSerie && n.idRefaccion === pieza.idRefaccion)
+        ? actual
+        : [
+            ...actual,
+            {
+              idEquipoSerie,
+              idRefaccion: pieza.idRefaccion,
+              nombre: pieza.nombre,
+              equipo: variosEquipos ? nombreEquipo(equipo) : null,
+              cantidad: 1,
+            },
+          ],
+    );
+  }
+
+  /** With a single unit the part goes straight to it; otherwise ask which one. */
+  function elegirPiezaNueva(idRefaccion: number) {
+    const item = captura?.catalogo?.find((i) => i.idRefaccion === idRefaccion);
+    setBuscador(null);
+    if (!item || !captura) return;
+    const pieza = { idRefaccion, nombre: item.refaccion };
+    if (captura.equipos.length === 1) instalarPieza(captura.equipos[0].idEquipoSerie, pieza);
+    else setPiezaNueva(pieza);
+  }
+
   // ---- Supplies ----
   function agregarInsumo(idRefaccion: number) {
-    const item = captura?.inventario.find((i) => i.idRefaccion === idRefaccion);
+    const item = captura?.catalogo?.find((i) => i.idRefaccion === idRefaccion);
     if (!item) return;
     setInsumos((actual) => [...actual, { idRefaccion, nombre: item.refaccion, cantidad: 1 }]);
     setBuscador(null);
@@ -280,15 +367,9 @@ export default function ReporteScreen() {
   function problemaDelPaso(): string | null {
     if (paso === 0) {
       if (esInstalacion && instalados.length === 0) return "Marca al menos un equipo instalado.";
-      if (trabajos.some((t) => !t.cambio && !t.limpieza && !t.verificacion)) {
+      if (trabajos.some((t) => !t.cambio && !t.limpieza && !t.verificacion && !t.retirar)) {
         return "Elige qué le hiciste a cada refacción, o quítala.";
       }
-    }
-    if (paso <= 1) {
-      const sinExistencia = [...trabajos.filter((t) => t.cambio), ...insumos].find(
-        (item) => usado(item.idRefaccion, "") > existencia(item.idRefaccion)
-      );
-      if (sinExistencia) return `No tienes suficiente ${sinExistencia.nombre} en tu inventario.`;
     }
     if (paso === 2 && (!proximaFecha || !proximaHora)) return "Elige la fecha y la hora del próximo servicio.";
     if (paso === PASO_FIRMA) {
@@ -314,16 +395,27 @@ export default function ReporteScreen() {
     setEnviando(true);
     finalizarServicio(id, {
       equiposInstalados: esInstalacion ? instalados : undefined,
-      renglones: trabajos.map((t) => ({
-        idEquipoSerie: t.idEquipoSerie,
-        idEquipoDetalleSerie: t.idEquipoDetalleSerie,
-        idRefaccion: t.idRefaccion,
-        cambio: t.cambio,
-        cantidad: t.cambio ? t.cantidad : null,
-        limpieza: t.limpieza,
-        verificacion: t.verificacion,
+      piezasInstaladas: nuevas.map(({ idEquipoSerie, idRefaccion, cantidad }) => ({
+        idEquipoSerie,
+        idRefaccion,
+        cantidad,
       })),
-      insumos: insumos.map(({ idRefaccion, cantidad }) => ({ idRefaccion, cantidad })),
+      piezasRetiradas: trabajos.filter((t) => t.retirar).map((t) => t.idEquipoDetalleSerie),
+      renglones: trabajos
+        .filter((t) => !t.retirar)
+        .map((t) => ({
+          idEquipoSerie: t.idEquipoSerie,
+          idEquipoDetalleSerie: t.idEquipoDetalleSerie,
+          idRefaccion: t.idRefaccion,
+          cambio: t.cambio,
+          cantidad: t.cambio ? t.cantidad : null,
+          limpieza: t.limpieza,
+          verificacion: t.verificacion,
+        })),
+      insumos: insumos.map(({ idRefaccion, cantidad }) => ({
+        idRefaccion,
+        cantidad,
+      })),
       observacionesAntes: captura.observacionesAntes,
       observaciones: observaciones.trim(),
       proximo: { fecha: proximaFecha, hora: proximaHora },
@@ -334,7 +426,7 @@ export default function ReporteScreen() {
         setEnviado(true);
       })
       .catch((err: AxiosError<{ message?: string }>) =>
-        setAviso(err.response?.data?.message ?? "No se pudo enviar el reporte. Revisa tu conexión.")
+        setAviso(err.response?.data?.message ?? "No se pudo enviar el reporte. Revisa tu conexión."),
       )
       .finally(() => setEnviando(false));
   }
@@ -342,12 +434,6 @@ export default function ReporteScreen() {
   const ultimo = paso === PASOS.length - 1;
 
   if (enviado) {
-    const descontado = new Map<string, number>();
-    trabajos
-      .filter((t) => t.cambio)
-      .forEach((t) => descontado.set(t.nombre, (descontado.get(t.nombre) ?? 0) + t.cantidad));
-    insumos.forEach((i) => descontado.set(i.nombre, (descontado.get(i.nombre) ?? 0) + i.cantidad));
-
     return (
       <View style={[styles.pantalla, { backgroundColor: colors.background }]}>
         <Stack.Screen options={{ title: "Reporte enviado", headerBackVisible: false }} />
@@ -370,20 +456,6 @@ export default function ReporteScreen() {
               <Text variant="bodyLarge">{`${fechaLarga(proximaFecha)} · ${proximaHora}`}</Text>
             </View>
           </Card>
-          {descontado.size > 0 ? (
-            <Card mode="outlined" style={styles.exitoCard}>
-              <View style={styles.cardContenido}>
-                <Text style={{ color: colors.onSurfaceVariant }} variant="labelLarge">
-                  Se descontó de tu inventario
-                </Text>
-                {Array.from(descontado).map(([nombre, cantidad]) => (
-                  <Text key={nombre} variant="bodyLarge">
-                    {nombre} × {cantidad}
-                  </Text>
-                ))}
-              </View>
-            </Card>
-          ) : null}
         </ScrollView>
         <Surface elevation={2} style={[styles.barra, { paddingBottom: insets.bottom + 12 }]}>
           <Button contentStyle={styles.botonContenido} mode="contained" onPress={() => router.back()}>
@@ -448,7 +520,7 @@ export default function ReporteScreen() {
                             setInstalados((actual) =>
                               actual.includes(e.idEquipoSerie)
                                 ? actual.filter((x) => x !== e.idEquipoSerie)
-                                : [...actual, e.idEquipoSerie]
+                                : [...actual, e.idEquipoSerie],
                             );
                             setAviso(null);
                           }}
@@ -464,71 +536,111 @@ export default function ReporteScreen() {
                   </Text>
                 </>
               ) : null}
-              {trabajos.map((t) => {
-                const clave = `r${t.idEquipoDetalleSerie}`;
-                const libre = disponible(t.idRefaccion, clave);
-                return (
-                  <Card key={clave} mode="outlined" style={styles.card}>
-                    <View style={styles.cardContenido}>
-                      <View style={styles.cardCabecera}>
-                        <View style={styles.cardTexto}>
-                          <Text variant="titleMedium">{t.nombre}</Text>
-                          {t.equipo ? (
-                            <Text style={{ color: colors.onSurfaceVariant }} variant="bodySmall">
-                              {t.equipo}
-                            </Text>
+              {gruposPorEquipo.map((g) => (
+                <View key={g.equipo?.idEquipoSerie ?? "todos"}>
+                  {g.equipo ? (
+                    <Text style={styles.subtitulo} variant="titleMedium">
+                      {g.equipo.nombreEquipo}
+                      <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+                        {g.equipo.noSerie ? `  ${g.equipo.noSerie}` : ""}
+                      </Text>
+                    </Text>
+                  ) : null}
+                  {g.trabajos.map((t) => {
+                    const clave = `r${t.idEquipoDetalleSerie}`;
+                    return (
+                      <Card key={clave} mode="outlined" style={styles.card}>
+                        <View style={styles.cardContenido}>
+                          <View style={styles.cardCabecera}>
+                            <View style={styles.cardTexto}>
+                              <Text variant="titleMedium">{t.nombre}</Text>
+                            </View>
+                            <IconButton
+                              accessibilityLabel={`Quitar ${t.nombre}`}
+                              icon="close"
+                              onPress={() =>
+                                setTrabajos((actual) =>
+                                  actual.filter((x) => x.idEquipoDetalleSerie !== t.idEquipoDetalleSerie),
+                                )
+                              }
+                            />
+                          </View>
+                          <View style={styles.chips}>
+                            {ACCIONES.map((a) => (
+                              <Chip
+                                key={a.clave}
+                                onPress={() => alternarAccion(t, a.clave)}
+                                selected={t[a.clave]}
+                                showSelectedOverlay
+                              >
+                                {a.nombre}
+                              </Chip>
+                            ))}
+                          </View>
+                          {t.cambio ? (
+                            <View style={styles.cantidad}>
+                              <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+                                {t.enEquipo > 0 ? `El equipo lleva ${t.enEquipo}` : "Cantidad"}
+                              </Text>
+                              <Stepper
+                                maximo={CANTIDAD_MAXIMA}
+                                onCambio={(cantidad) =>
+                                  editarTrabajo(t.idEquipoDetalleSerie, {
+                                    cantidad,
+                                  })
+                                }
+                                valor={t.cantidad}
+                              />
+                            </View>
                           ) : null}
                         </View>
-                        <IconButton
-                          accessibilityLabel={`Quitar ${t.nombre}`}
-                          icon="close"
-                          onPress={() =>
-                            setTrabajos((actual) => actual.filter((x) => x.idEquipoDetalleSerie !== t.idEquipoDetalleSerie))
-                          }
-                        />
-                      </View>
-                      <View style={styles.chips}>
-                        {ACCIONES.map((a) => (
-                          <Chip
-                            key={a.clave}
-                            onPress={() => editarTrabajo(t.idEquipoDetalleSerie, { [a.clave]: !t[a.clave] })}
-                            selected={t[a.clave]}
-                            showSelectedOverlay
-                          >
-                            {a.nombre}
-                          </Chip>
-                        ))}
-                      </View>
-                      {t.cambio ? (
-                        <View style={styles.cantidad}>
-                          <View>
-                            <Text style={{ color: libre < 1 ? colors.error : colors.onSurfaceVariant }} variant="bodyMedium">
-                              {libre < 1 ? "Sin existencia en tu inventario" : `En tu inventario: ${existencia(t.idRefaccion)}`}
+                      </Card>
+                    );
+                  })}
+                  {g.nuevas.map((n) => (
+                    <Card key={`n${n.idEquipoSerie}-${n.idRefaccion}`} mode="outlined" style={styles.card}>
+                      <View style={styles.cardContenido}>
+                        <View style={styles.cardCabecera}>
+                          <View style={styles.cardTexto}>
+                            <Text variant="titleMedium">{n.nombre}</Text>
+                            <Text style={{ color: colors.primary }} variant="bodySmall">
+                              Instalada nueva
                             </Text>
-                            {t.enEquipo > 0 ? (
-                              <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
-                                El equipo lleva {t.enEquipo}
-                              </Text>
-                            ) : null}
                           </View>
                           <Stepper
-                            maximo={Math.max(1, libre)}
-                            onCambio={(cantidad) => editarTrabajo(t.idEquipoDetalleSerie, { cantidad })}
-                            valor={t.cantidad}
+                            maximo={CANTIDAD_MAXIMA}
+                            onCambio={(cantidad) =>
+                              setNuevas((actual) => actual.map((x) => (x === n ? { ...x, cantidad } : x)))
+                            }
+                            valor={n.cantidad}
+                          />
+                          <IconButton
+                            accessibilityLabel={`Quitar ${n.nombre}`}
+                            icon="close"
+                            onPress={() => setNuevas((actual) => actual.filter((x) => x !== n))}
                           />
                         </View>
-                      ) : null}
-                    </View>
-                  </Card>
-                );
-              })}
+                      </View>
+                    </Card>
+                  ))}
+                </View>
+              ))}
               <Button
                 contentStyle={styles.botonContenido}
                 icon="plus"
-                mode={trabajos.length === 0 ? "contained-tonal" : "outlined"}
+                mode={trabajos.length === 0 && nuevas.length === 0 ? "contained-tonal" : "outlined"}
                 onPress={() => setBuscador("refaccion")}
               >
-                Agregar refacción
+                Seleccionar refacción del equipo
+              </Button>
+              <Button
+                contentStyle={styles.botonContenido}
+                icon="plus-circle-outline"
+                mode="outlined"
+                onPress={() => setBuscador("nueva")}
+                style={styles.separado}
+              >
+                Instalar refacción nueva
               </Button>
             </>
           ) : null}
@@ -536,26 +648,24 @@ export default function ReporteScreen() {
           {paso === 1 ? (
             <>
               {insumos.map((insumo) => {
-                const libre = disponible(insumo.idRefaccion, `i${insumo.idRefaccion}`);
                 return (
                   <Card key={insumo.idRefaccion} mode="outlined" style={styles.card}>
                     <View style={styles.cardContenido}>
                       <View style={styles.cardCabecera}>
                         <View style={styles.cardTexto}>
                           <Text variant="titleMedium">{insumo.nombre}</Text>
-                          <Text style={{ color: libre < 1 ? colors.error : colors.onSurfaceVariant }} variant="bodyMedium">
-                            {libre < 1 ? "Sin existencia en tu inventario" : `En tu inventario: ${existencia(insumo.idRefaccion)}`}
-                          </Text>
                         </View>
                         <Stepper
-                          maximo={Math.max(1, libre)}
+                          maximo={CANTIDAD_MAXIMA}
                           onCambio={(cantidad) => editarInsumo(insumo.idRefaccion, cantidad)}
                           valor={insumo.cantidad}
                         />
                         <IconButton
                           accessibilityLabel={`Quitar ${insumo.nombre}`}
                           icon="close"
-                          onPress={() => setInsumos((actual) => actual.filter((i) => i.idRefaccion !== insumo.idRefaccion))}
+                          onPress={() =>
+                            setInsumos((actual) => actual.filter((i) => i.idRefaccion !== insumo.idRefaccion))
+                          }
                         />
                       </View>
                     </View>
@@ -645,7 +755,7 @@ export default function ReporteScreen() {
                 </Resumen>
               ) : null}
               <Resumen onEditar={() => setPaso(0)} titulo="Refacciones">
-                {trabajos.length === 0 ? "Ninguna" : trabajos.map((t) => `${t.nombre}: ${accionesTexto(t)}`).join("\n")}
+                {refaccionesTexto(trabajos, nuevas)}
               </Resumen>
               <Resumen onEditar={() => setPaso(1)} titulo="Insumos">
                 {insumos.length === 0 ? "Ninguno" : insumos.map((i) => `${i.nombre} × ${i.cantidad}`).join("\n")}
@@ -663,9 +773,7 @@ export default function ReporteScreen() {
             <>
               <Resumen titulo="Cliente">{captura.cliente}</Resumen>
               {esInstalacion ? <Resumen titulo="Equipos instalados">{instaladosTexto}</Resumen> : null}
-              <Resumen titulo="Refacciones">
-                {trabajos.length === 0 ? "Ninguna" : trabajos.map((t) => `${t.nombre}: ${accionesTexto(t)}`).join("\n")}
-              </Resumen>
+              <Resumen titulo="Refacciones">{refaccionesTexto(trabajos, nuevas)}</Resumen>
               <Resumen titulo="Insumos">
                 {insumos.length === 0 ? "Ninguno" : insumos.map((i) => `${i.nombre} × ${i.cantidad}`).join("\n")}
               </Resumen>
@@ -735,25 +843,43 @@ export default function ReporteScreen() {
         }}
         opciones={partes
           .filter((p) => !trabajos.some((t) => t.idEquipoDetalleSerie === p.idEquipoDetalleSerie))
-          .sort((a, b) => Number(b.visible ?? false) - Number(a.visible ?? false))
-          .map((p) => ({
-            clave: String(p.idEquipoDetalleSerie),
-            titulo: p.refaccion,
-            detalle: variosEquipos ? p.equipo : undefined,
-            grupo: p.visible ? "Status global" : "Refacciones del equipo",
-          }))}
-        titulo="Agregar refacción"
-        vacio="Ya agregaste todas las refacciones de este servicio."
+          .sort(
+            (a, b) =>
+              ordenDeEquipo(a.idEquipoSerie) - ordenDeEquipo(b.idEquipoSerie) ||
+              Number(b.visible ?? false) - Number(a.visible ?? false),
+          )
+          .map((p) =>
+            variosEquipos
+              ? {
+                  clave: String(p.idEquipoDetalleSerie),
+                  titulo: p.refaccion,
+                  detalle: p.visible ? "Status global" : undefined,
+                  grupo: p.equipo,
+                }
+              : {
+                  clave: String(p.idEquipoDetalleSerie),
+                  titulo: p.refaccion,
+                  grupo: p.visible ? "Status global" : "Refacciones del equipo",
+                },
+          )}
+        titulo="Seleccionar refacción del equipo"
+        vacio="Ya seleccionaste todas las refacciones de este servicio."
         visible={buscador === "refaccion"}
       />
       <Buscador
         onCerrar={() => setBuscador(null)}
+        onElegir={(clave) => elegirPiezaNueva(Number(clave))}
+        opciones={opcionesCatalogo}
+        titulo="Instalar refacción nueva"
+        vacio="No hay refacciones en el catálogo."
+        visible={buscador === "nueva"}
+      />
+      <Buscador
+        onCerrar={() => setBuscador(null)}
         onElegir={(clave) => agregarInsumo(Number(clave))}
-        opciones={captura.inventario
-          .filter((i) => i.cantidad > 0 && !insumos.some((x) => x.idRefaccion === i.idRefaccion))
-          .map((i) => ({ clave: String(i.idRefaccion), titulo: i.refaccion, detalle: `En tu inventario: ${i.cantidad}` }))}
+        opciones={opcionesInsumo}
         titulo="Agregar insumo"
-        vacio="No tienes insumos disponibles en tu inventario."
+        vacio="No hay insumos en el catálogo."
         visible={buscador === "insumo"}
       />
 
@@ -773,6 +899,24 @@ export default function ReporteScreen() {
                 onPress={() => agregarTrabajo(a.clave)}
               >
                 {a.nombre}
+              </Button>
+            ))}
+          </Dialog.Content>
+        </Dialog>
+        <Dialog onDismiss={() => setPiezaNueva(null)} visible={piezaNueva !== null}>
+          <Dialog.Title>{piezaNueva?.nombre}</Dialog.Title>
+          <Dialog.Content style={styles.acciones}>
+            <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+              ¿En qué equipo la instalaste?
+            </Text>
+            {captura.equipos.map((e) => (
+              <Button
+                contentStyle={styles.botonContenido}
+                key={e.idEquipoSerie}
+                mode="contained-tonal"
+                onPress={() => piezaNueva && instalarPieza(e.idEquipoSerie, piezaNueva)}
+              >
+                {nombreEquipo(e)}
               </Button>
             ))}
           </Dialog.Content>
@@ -816,6 +960,9 @@ const styles = StyleSheet.create({
   },
   equipoEtiqueta: {
     textAlign: "left",
+  },
+  separado: {
+    marginTop: 32,
   },
   pantalla: {
     flex: 1,
