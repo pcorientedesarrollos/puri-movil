@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   Button,
   Card,
+  Checkbox,
   Chip,
   Dialog,
   HelperText,
@@ -95,6 +96,7 @@ export default function ReporteScreen() {
   const [captura, setCaptura] = useState<CapturaServicio | null>(null);
   const [errorCarga, setErrorCarga] = useState<string | null>(null);
   const [paso, setPaso] = useState(0);
+  const [instalados, setInstalados] = useState<number[]>([]);
   const [trabajos, setTrabajos] = useState<Trabajo[]>([]);
   const [insumos, setInsumos] = useState<Insumo[]>([]);
   const [observaciones, setObservaciones] = useState("");
@@ -114,6 +116,10 @@ export default function ReporteScreen() {
     getCaptura(id)
       .then((data) => {
         setCaptura(data);
+        // The office usually links the units when scheduling; without that, offer every free one.
+        const libres = data.equipos.filter((e) => !e.instalado || e.enServicio);
+        const ligados = libres.filter((e) => e.enServicio);
+        setInstalados((ligados.length ? ligados : libres).map((e) => e.idEquipoSerie));
         setObservaciones(data.observaciones ?? "");
         setProximaFecha(data.proximaFecha ?? "");
       })
@@ -162,6 +168,15 @@ export default function ReporteScreen() {
   }
 
   const variosEquipos = captura.equipos.length > 1;
+  const esInstalacion = captura.tipoServicio.toUpperCase() === "INSTALACION";
+  const equiposLibres = captura.equipos.filter((e) => !e.instalado || e.enServicio);
+  const nombreEquipo = (e: { nombreEquipo: string; noSerie: string }) =>
+    `${e.nombreEquipo}${e.noSerie ? ` · Serie ${e.noSerie}` : ""}`;
+  const instaladosTexto =
+    captura.equipos
+      .filter((e) => instalados.includes(e.idEquipoSerie))
+      .map(nombreEquipo)
+      .join("\n") || "Ninguno";
 
   // ---- Inventory: part changes and supplies come out of the same stock ----
   function existencia(idRefaccion: number) {
@@ -187,7 +202,7 @@ export default function ReporteScreen() {
     equipo.refacciones.map((r) => ({
       ...r,
       idEquipoSerie: equipo.idEquipoSerie,
-      equipo: `${equipo.nombreEquipo}${equipo.noSerie ? ` · Serie ${equipo.noSerie}` : ""}`,
+      equipo: nombreEquipo(equipo),
     }))
   );
   const parte = partes.find((p) => p.idEquipoDetalleSerie === parteElegida) ?? null;
@@ -264,6 +279,7 @@ export default function ReporteScreen() {
   // ---- Validation per step ----
   function problemaDelPaso(): string | null {
     if (paso === 0) {
+      if (esInstalacion && instalados.length === 0) return "Marca al menos un equipo instalado.";
       if (trabajos.some((t) => !t.cambio && !t.limpieza && !t.verificacion)) {
         return "Elige qué le hiciste a cada refacción, o quítala.";
       }
@@ -297,6 +313,7 @@ export default function ReporteScreen() {
     if (!captura || !firma) return;
     setEnviando(true);
     finalizarServicio(id, {
+      equiposInstalados: esInstalacion ? instalados : undefined,
       renglones: trabajos.map((t) => ({
         idEquipoSerie: t.idEquipoSerie,
         idEquipoDetalleSerie: t.idEquipoDetalleSerie,
@@ -385,7 +402,7 @@ export default function ReporteScreen() {
         Paso {paso + 1} de {PASOS.length}
       </Text>
       <Text style={styles.tituloPaso} variant="headlineSmall">
-        {PASOS[paso]}
+        {paso === 0 && esInstalacion ? "Equipos y refacciones" : PASOS[paso]}
       </Text>
 
       {paso === PASO_FIRMA ? (
@@ -412,6 +429,41 @@ export default function ReporteScreen() {
         <ScrollView contentContainerStyle={styles.contenido} keyboardShouldPersistTaps="handled">
           {paso === 0 ? (
             <>
+              {esInstalacion ? (
+                <>
+                  <Text style={styles.subtitulo} variant="titleMedium">
+                    Equipos instalados
+                  </Text>
+                  <Card mode="outlined" style={styles.card}>
+                    {equiposLibres.length === 0 ? (
+                      <Text style={[styles.cardContenido, { color: colors.onSurfaceVariant }]} variant="bodyMedium">
+                        Este contrato no tiene equipos por instalar.
+                      </Text>
+                    ) : (
+                      equiposLibres.map((e) => (
+                        <Checkbox.Item
+                          key={e.idEquipoSerie}
+                          label={nombreEquipo(e)}
+                          onPress={() => {
+                            setInstalados((actual) =>
+                              actual.includes(e.idEquipoSerie)
+                                ? actual.filter((x) => x !== e.idEquipoSerie)
+                                : [...actual, e.idEquipoSerie]
+                            );
+                            setAviso(null);
+                          }}
+                          position="leading"
+                          labelStyle={styles.equipoEtiqueta}
+                          status={instalados.includes(e.idEquipoSerie) ? "checked" : "unchecked"}
+                        />
+                      ))
+                    )}
+                  </Card>
+                  <Text style={styles.subtitulo} variant="titleMedium">
+                    Refacciones
+                  </Text>
+                </>
+              ) : null}
               {trabajos.map((t) => {
                 const clave = `r${t.idEquipoDetalleSerie}`;
                 const libre = disponible(t.idRefaccion, clave);
@@ -587,6 +639,11 @@ export default function ReporteScreen() {
 
           {paso === 3 ? (
             <>
+              {esInstalacion ? (
+                <Resumen onEditar={() => setPaso(0)} titulo="Equipos instalados">
+                  {instaladosTexto}
+                </Resumen>
+              ) : null}
               <Resumen onEditar={() => setPaso(0)} titulo="Refacciones">
                 {trabajos.length === 0 ? "Ninguna" : trabajos.map((t) => `${t.nombre}: ${accionesTexto(t)}`).join("\n")}
               </Resumen>
@@ -605,6 +662,7 @@ export default function ReporteScreen() {
           {paso === PASO_CONFIRMAR ? (
             <>
               <Resumen titulo="Cliente">{captura.cliente}</Resumen>
+              {esInstalacion ? <Resumen titulo="Equipos instalados">{instaladosTexto}</Resumen> : null}
               <Resumen titulo="Refacciones">
                 {trabajos.length === 0 ? "Ninguna" : trabajos.map((t) => `${t.nombre}: ${accionesTexto(t)}`).join("\n")}
               </Resumen>
@@ -755,6 +813,9 @@ const styles = StyleSheet.create({
   },
   bloqueo: {
     textAlign: "center",
+  },
+  equipoEtiqueta: {
+    textAlign: "left",
   },
   pantalla: {
     flex: 1,

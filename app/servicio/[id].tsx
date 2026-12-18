@@ -117,8 +117,8 @@ export default function ServicioDetalleScreen() {
   const latitud = aNumero(lat);
   const longitud = aNumero(lng);
   const pendiente = orden.status === "CONFIRMADO";
-  // The server only finalizes these types; installations need the ERP's equipment workflow.
-  const reportable = ["MANTENIMIENTO", "REPORTE_FALLA"].includes(
+  // The server only finalizes these types; uninstallations still need the ERP's workflow.
+  const reportable = ["MANTENIMIENTO", "REPORTE_FALLA", "INSTALACION"].includes(
     String(orden.tipoServicio ?? "").toUpperCase()
   );
   const estado = estadoDe(orden.status);
@@ -305,9 +305,7 @@ export default function ServicioDetalleScreen() {
             <View style={styles.avisoOficina}>
               <MaterialCommunityIcons color={colors.onSurfaceVariant} name="office-building-outline" size={24} />
               <Text style={{ color: colors.onSurfaceVariant, flex: 1 }} variant="bodyLarge">
-                {String(orden.tipoServicio ?? "").toUpperCase() === "INSTALACION"
-                  ? "Las instalaciones se registran en oficina"
-                  : "Este servicio se registra en oficina"}
+                Este servicio se registra en oficina
               </Text>
             </View>
           )}

@@ -81,6 +81,10 @@ export type CapturaServicio = {
     idEquipoSerie: number;
     nombreEquipo: string;
     noSerie: string;
+    /** Already marked installed. */
+    instalado: boolean;
+    /** Linked to this service by the office. */
+    enServicio: boolean;
     refacciones: {
       idEquipoDetalleSerie: number;
       idRefaccion: number;
@@ -112,6 +116,8 @@ export type Renglon = {
 };
 
 export type FinalizarPayload = {
+  /** Installations only. */
+  equiposInstalados?: number[];
   renglones: Renglon[];
   insumos: { idRefaccion: number; cantidad: number }[];
   observacionesAntes: string;
