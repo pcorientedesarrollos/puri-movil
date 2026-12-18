@@ -237,7 +237,7 @@ export default function ServicioDetalleScreen() {
                   <View key={j} style={styles.renglon}>
                     <View style={styles.renglonTexto}>
                       <Text variant="bodyLarge">{refaccion.pieza}</Text>
-                      <Text style={{ color: colors.onSurfaceVariant }} variant="bodySmall">
+                      <Text style={{ color: colors.error, fontWeight: "bold" }} variant="bodySmall">
                         Último cambio {haceCuanto(refaccion.ultimoCambio)}
                       </Text>
                     </View>
