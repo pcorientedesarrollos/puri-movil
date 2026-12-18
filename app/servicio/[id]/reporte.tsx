@@ -274,9 +274,6 @@ export default function ReporteScreen() {
       );
       if (sinExistencia) return `No tienes suficiente ${sinExistencia.nombre} en tu inventario.`;
     }
-    if (paso === 1 && trabajos.length === 0 && insumos.length === 0) {
-      return "Agrega al menos una refacción o un insumo.";
-    }
     if (paso === 2 && (!proximaFecha || !proximaHora)) return "Elige la fecha y la hora del próximo servicio.";
     if (paso === PASO_FIRMA) {
       if (!nombreFirma.trim()) return "Escribe el nombre de quien recibe.";
