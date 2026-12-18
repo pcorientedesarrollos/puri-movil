@@ -677,10 +677,12 @@ export default function ReporteScreen() {
         }}
         opciones={partes
           .filter((p) => !trabajos.some((t) => t.idEquipoDetalleSerie === p.idEquipoDetalleSerie))
+          .sort((a, b) => Number(b.visible ?? false) - Number(a.visible ?? false))
           .map((p) => ({
             clave: String(p.idEquipoDetalleSerie),
             titulo: p.refaccion,
             detalle: variosEquipos ? p.equipo : undefined,
+            grupo: p.visible ? "Status global" : "Refacciones del equipo",
           }))}
         titulo="Agregar refacción"
         vacio="Ya agregaste todas las refacciones de este servicio."

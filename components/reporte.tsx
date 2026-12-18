@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { FlatList, Keyboard, StyleSheet, View } from "react-native";
+import { Keyboard, SectionList, StyleSheet, View } from "react-native";
 import { Button, Divider, IconButton, Modal, Portal, Searchbar, Text, TouchableRipple, useTheme } from "react-native-paper";
 import SignatureScreen, { SignatureViewRef } from "react-native-signature-canvas";
 
@@ -37,7 +37,8 @@ export function Stepper({
   );
 }
 
-export type Opcion = { clave: string; titulo: string; detalle?: string };
+/** Options with a `grupo` are listed under that heading, in order of first appearance. */
+export type Opcion = { clave: string; titulo: string; detalle?: string; grupo?: string };
 
 export function normalizar(texto: string) {
   return texto.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -65,6 +66,12 @@ export function Buscador({
   const visibles = filtro
     ? opciones.filter((o) => normalizar(`${o.titulo} ${o.detalle ?? ""}`).includes(filtro))
     : opciones;
+  const secciones: { titulo?: string; data: Opcion[] }[] = [];
+  for (const opcion of visibles) {
+    const seccion = secciones.find((s) => s.titulo === opcion.grupo);
+    if (seccion) seccion.data.push(opcion);
+    else secciones.push({ titulo: opcion.grupo, data: [opcion] });
+  }
 
   function cerrar() {
     setBusqueda("");
@@ -90,16 +97,26 @@ export function Buscador({
           style={styles.busqueda}
           value={busqueda}
         />
-        <FlatList
+        <SectionList
           ItemSeparatorComponent={Divider}
           ListEmptyComponent={
             <Text style={[styles.vacio, { color: colors.onSurfaceVariant }]} variant="bodyLarge">
               {opciones.length === 0 ? vacio : "Sin resultados"}
             </Text>
           }
-          data={visibles}
           keyExtractor={(o) => o.clave}
           keyboardShouldPersistTaps="handled"
+          renderSectionHeader={({ section }) =>
+            section.titulo ? (
+              <Text
+                style={[styles.grupo, { backgroundColor: colors.surface, color: colors.primary }]}
+                variant="labelLarge"
+              >
+                {section.titulo}
+              </Text>
+            ) : null
+          }
+          sections={secciones}
           renderItem={({ item }) => (
             <TouchableRipple
               onPress={() => {
@@ -200,6 +217,11 @@ const styles = StyleSheet.create({
   busqueda: {
     marginHorizontal: 16,
     marginBottom: 8,
+  },
+  grupo: {
+    paddingHorizontal: 24,
+    paddingTop: 16,
+    paddingBottom: 8,
   },
   opcion: {
     paddingHorizontal: 24,

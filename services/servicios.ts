@@ -86,6 +86,8 @@ export type CapturaServicio = {
       idRefaccion: number;
       refaccion: string;
       cantidadEquipo: number;
+      /** Checked on the office's equipment status screen: the parts changed routinely. */
+      visible?: boolean;
     }[];
   }[];
   /** The technician's stock: parts and supplies come out of it. */
