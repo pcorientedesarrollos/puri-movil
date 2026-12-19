@@ -1,9 +1,8 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import { AxiosError } from "axios";
 import { router, Stack, useLocalSearchParams, usePreventRemove } from "expo-router";
-import { useEffect, useMemo, useState } from "react";
-import { Image, Platform, ScrollView, StyleSheet, View } from "react-native";
+import { ReactNode, useEffect, useEffectEvent, useMemo, useState } from "react";
+import { Image, ScrollView, StyleSheet, View } from "react-native";
 import {
   ActivityIndicator,
   Button,
@@ -11,6 +10,7 @@ import {
   Checkbox,
   Chip,
   Dialog,
+  Divider,
   HelperText,
   IconButton,
   Portal,
@@ -23,6 +23,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Buscador, FirmaPad, Stepper } from "@/components/reporte";
+import { borrarBorrador, guardarBorrador, leerBorrador } from "@/services/borrador";
 import { fechaLarga } from "@/services/rutas";
 import { CapturaServicio, finalizarServicio, getCaptura } from "@/services/servicios";
 
@@ -32,11 +33,20 @@ const PASOS = [
   "Observaciones y próximo servicio",
   "Resumen",
   "Firma del cliente",
-  "Confirmar servicio",
+  "Servicio realizado",
 ];
+const ICONOS_PASO = [
+  "cog-outline",
+  "flask-outline",
+  "note-text-outline",
+  "clipboard-list-outline",
+  "draw",
+  "check-decagram-outline",
+] as const;
 const PASO_FIRMA = 4;
 const PASO_CONFIRMAR = 5;
-const PROXIMO_EN_MESES = [1, 2, 3, 4, 6, 12];
+// The contract sets the date of the next visit; the office adjusts the time when it schedules it.
+const HORA_PROXIMO = "09:00";
 const CANTIDAD_MAXIMA = 99;
 
 type Accion = "cambio" | "limpieza" | "verificacion" | "retirar";
@@ -79,50 +89,52 @@ type PiezaNueva = {
 
 type Insumo = { idRefaccion: number; nombre: string; cantidad: number };
 
-function sumarMeses(fecha: string, meses: number) {
-  const [y, m, d] = fecha.split("-").map(Number);
-  const destino = new Date(y, m - 1 + meses, 1);
-  const ultimoDia = new Date(destino.getFullYear(), destino.getMonth() + 1, 0).getDate();
-  destino.setDate(Math.min(d, ultimoDia));
-  return aFecha(destino);
+/** What the technician has filled in so far; it is kept on the phone as a draft. */
+type Reporte = {
+  paso: number;
+  instalados: number[];
+  trabajos: Trabajo[];
+  nuevas: PiezaNueva[];
+  insumos: Insumo[];
+  observaciones: string;
+  nombreFirma: string;
+  firma: string | null;
+};
+
+function reporteNuevo(data: CapturaServicio): Reporte {
+  // The office usually links the units when scheduling; without that, offer every free one.
+  const libres = data.equipos.filter((e) => !e.instalado || e.enServicio);
+  const ligados = libres.filter((e) => e.enServicio);
+  return {
+    paso: 0,
+    instalados: (ligados.length ? ligados : libres).map((e) => e.idEquipoSerie),
+    trabajos: [],
+    nuevas: [],
+    insumos: [],
+    observaciones: data.observaciones ?? "",
+    nombreFirma: "",
+    firma: null,
+  };
 }
 
-function aFecha(fecha: Date) {
-  const mm = String(fecha.getMonth() + 1).padStart(2, "0");
-  const dd = String(fecha.getDate()).padStart(2, "0");
-  return `${fecha.getFullYear()}-${mm}-${dd}`;
-}
-
-function deFecha(fecha: string, hora = "00:00") {
-  const [y, m, d] = fecha.split("-").map(Number);
-  const [hh, mi] = hora.split(":").map(Number);
-  return new Date(y, m - 1, d, hh, mi);
-}
-
-function accionesTexto(trabajo: Trabajo) {
-  return ACCIONES.filter((a) => trabajo[a.clave])
-    .map((a) => (a.clave === "cambio" ? `Cambio × ${trabajo.cantidad}` : a.nombre))
-    .join(" · ");
-}
-
-/** One block per unit when the parts carry their unit's name. */
-function refaccionesTexto(trabajos: Trabajo[], nuevas: PiezaNueva[]) {
-  const lineas = [
-    ...trabajos.map((t) => ({
-      equipo: t.equipo,
-      texto: `${t.nombre}: ${accionesTexto(t)}`,
-    })),
-    ...nuevas.map((n) => ({
-      equipo: n.equipo,
-      texto: `${n.nombre}: Instalada × ${n.cantidad}`,
-    })),
-  ];
-  if (lineas.length === 0) return "Ninguna";
-  const grupos = new Map<string | null, string[]>();
-  lineas.forEach((l) => grupos.set(l.equipo, [...(grupos.get(l.equipo) ?? []), l.texto]));
-  return [...grupos]
-    .map(([equipo, textos]) => (equipo ? [equipo, ...textos.map((t) => `   ${t}`)] : textos).join("\n"))
-    .join("\n\n");
+/** Keeps only what still matches the service, e.g. drops a part the office removed meanwhile. */
+function reporteDelBorrador(data: CapturaServicio, borrador: Partial<Reporte>): Reporte {
+  const b = { ...reporteNuevo(data), ...borrador };
+  const lista = <T,>(valor: T[]) => (Array.isArray(valor) ? valor : []);
+  const equipos = new Set(data.equipos.map((e) => e.idEquipoSerie));
+  const piezas = new Set(data.equipos.flatMap((e) => e.refacciones.map((r) => r.idEquipoDetalleSerie)));
+  const catalogo = new Set((data.catalogo ?? []).map((i) => i.idRefaccion));
+  // The signature pad always opens blank, so a signature only survives on the confirmation step.
+  const conFirma = b.paso === PASO_CONFIRMAR && typeof b.firma === "string";
+  return {
+    ...b,
+    paso: conFirma ? PASO_CONFIRMAR : Math.min(Math.max(Number(b.paso) || 0, 0), PASO_FIRMA),
+    firma: conFirma ? b.firma : null,
+    instalados: lista(b.instalados).filter((id) => equipos.has(id)),
+    trabajos: lista(b.trabajos).filter((t) => piezas.has(t.idEquipoDetalleSerie)),
+    nuevas: lista(b.nuevas).filter((n) => equipos.has(n.idEquipoSerie) && catalogo.has(n.idRefaccion)),
+    insumos: lista(b.insumos).filter((i) => catalogo.has(i.idRefaccion)),
+  };
 }
 
 export default function ReporteScreen() {
@@ -142,16 +154,15 @@ export default function ReporteScreen() {
   } | null>(null);
   const [insumos, setInsumos] = useState<Insumo[]>([]);
   const [observaciones, setObservaciones] = useState("");
-  const [proximaFecha, setProximaFecha] = useState("");
-  const [proximaHora, setProximaHora] = useState("09:00");
   const [nombreFirma, setNombreFirma] = useState("");
   const [firma, setFirma] = useState<string | null>(null);
   const [buscador, setBuscador] = useState<"refaccion" | "nueva" | "insumo" | null>(null);
   const [parteElegida, setParteElegida] = useState<number | null>(null);
-  const [selectorIos, setSelectorIos] = useState<"date" | "time" | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [enviado, setEnviado] = useState(false);
+  /** The draft was read: from here on every change is saved. */
+  const [borradorListo, setBorradorListo] = useState(false);
 
   const opcionesCatalogo = useMemo(
     () => (captura?.catalogo ?? []).map((i) => ({ clave: String(i.idRefaccion), titulo: i.refaccion })),
@@ -162,21 +173,68 @@ export default function ReporteScreen() {
     return opcionesCatalogo.filter((o) => !elegidos.has(o.clave));
   }, [opcionesCatalogo, insumos]);
 
+  function aplicar(r: Reporte) {
+    setPaso(r.paso);
+    setInstalados(r.instalados);
+    setTrabajos(r.trabajos);
+    setNuevas(r.nuevas);
+    setInsumos(r.insumos);
+    setObservaciones(r.observaciones);
+    setNombreFirma(r.nombreFirma);
+    setFirma(r.firma);
+  }
+  const aplicarAlCargar = useEffectEvent(aplicar);
+
   useEffect(() => {
-    getCaptura(id)
-      .then((data) => {
+    Promise.all([getCaptura(id), leerBorrador<Reporte>(id)])
+      .then(([data, borrador]) => {
         setCaptura(data);
-        // The office usually links the units when scheduling; without that, offer every free one.
-        const libres = data.equipos.filter((e) => !e.instalado || e.enServicio);
-        const ligados = libres.filter((e) => e.enServicio);
-        setInstalados((ligados.length ? ligados : libres).map((e) => e.idEquipoSerie));
-        setObservaciones(data.observaciones ?? "");
-        setProximaFecha(data.proximaFecha ?? "");
+        // A service the office already closed has nothing left to resume.
+        if (data.bloqueo) {
+          borrarBorrador(id);
+          return;
+        }
+        aplicarAlCargar(borrador ? reporteDelBorrador(data, borrador) : reporteNuevo(data));
+        setBorradorListo(true);
       })
       .catch((err: AxiosError<{ message?: string }>) =>
         setErrorCarga(err.response?.data?.message ?? "No se pudo cargar el reporte."),
       );
   }, [id]);
+
+  // Saved shortly after each change, so closing the app loses at most the last keystrokes.
+  useEffect(() => {
+    if (!captura || !borradorListo || enviado) return;
+    const actual: Reporte = {
+      paso,
+      instalados,
+      trabajos,
+      nuevas,
+      insumos,
+      observaciones,
+      nombreFirma,
+      firma,
+    };
+    const espera = setTimeout(() => {
+      // An untouched report is no draft.
+      if (JSON.stringify(actual) === JSON.stringify(reporteNuevo(captura))) borrarBorrador(id);
+      else guardarBorrador(id, actual);
+    }, 400);
+    return () => clearTimeout(espera);
+  }, [
+    id,
+    captura,
+    borradorListo,
+    enviado,
+    paso,
+    instalados,
+    trabajos,
+    nuevas,
+    insumos,
+    observaciones,
+    nombreFirma,
+    firma,
+  ]);
 
   function retroceder() {
     setAviso(null);
@@ -336,33 +394,6 @@ export default function ReporteScreen() {
     setAviso(null);
   }
 
-  // ---- Next service ----
-  function elegirFecha(modo: "date" | "time") {
-    if (Platform.OS !== "android") {
-      setSelectorIos(modo);
-      return;
-    }
-    DateTimePickerAndroid.open({
-      design: "material",
-      firstDayOfWeek: 1,
-      is24Hour: true,
-      minimumDate: modo === "date" ? new Date() : undefined,
-      mode: modo,
-      onChange: (evento, valor) => {
-        if (evento.type === "set" && valor) guardarFecha(modo, valor);
-      },
-      value: deFecha(proximaFecha || aFecha(new Date()), proximaHora),
-    });
-  }
-
-  function guardarFecha(modo: "date" | "time", valor: Date) {
-    if (modo === "date") setProximaFecha(aFecha(valor));
-    else setProximaHora(`${String(valor.getHours()).padStart(2, "0")}:${String(valor.getMinutes()).padStart(2, "0")}`);
-    setAviso(null);
-  }
-
-  const base = captura.fechaServicio ?? aFecha(new Date());
-
   // ---- Validation per step ----
   function problemaDelPaso(): string | null {
     if (paso === 0) {
@@ -371,7 +402,6 @@ export default function ReporteScreen() {
         return "Elige qué le hiciste a cada refacción, o quítala.";
       }
     }
-    if (paso === 2 && (!proximaFecha || !proximaHora)) return "Elige la fecha y la hora del próximo servicio.";
     if (paso === PASO_FIRMA) {
       if (!nombreFirma.trim()) return "Escribe el nombre de quien recibe.";
       if (!firma) return "Falta la firma del cliente.";
@@ -418,11 +448,12 @@ export default function ReporteScreen() {
       })),
       observacionesAntes: captura.observacionesAntes,
       observaciones: observaciones.trim(),
-      proximo: { fecha: proximaFecha, hora: proximaHora },
+      proximo: { fecha: captura.proximaFecha, hora: HORA_PROXIMO },
       firma: { nombre: nombreFirma.trim(), imagen: firma },
     })
       .then(() => {
         liberarSalida();
+        borrarBorrador(id);
         setEnviado(true);
       })
       .catch((err: AxiosError<{ message?: string }>) =>
@@ -432,6 +463,11 @@ export default function ReporteScreen() {
   }
 
   const ultimo = paso === PASOS.length - 1;
+  // Optional steps left blank read as skipped; an installation always confirms its units on step 0.
+  const pasoVacio =
+    (paso === 0 && !esInstalacion && trabajos.length === 0 && nuevas.length === 0) ||
+    (paso === 1 && insumos.length === 0) ||
+    (paso === 2 && !observaciones.trim());
 
   if (enviado) {
     return (
@@ -453,7 +489,7 @@ export default function ReporteScreen() {
               <Text style={{ color: colors.onSurfaceVariant }} variant="labelLarge">
                 Próximo servicio
               </Text>
-              <Text variant="bodyLarge">{`${fechaLarga(proximaFecha)} · ${proximaHora}`}</Text>
+              <Text variant="bodyLarge">{fechaLarga(captura.proximaFecha)}</Text>
             </View>
           </Card>
         </ScrollView>
@@ -473,9 +509,12 @@ export default function ReporteScreen() {
       <Text style={[styles.paso, { color: colors.onSurfaceVariant }]} variant="labelLarge">
         Paso {paso + 1} de {PASOS.length}
       </Text>
-      <Text style={styles.tituloPaso} variant="headlineSmall">
-        {paso === 0 && esInstalacion ? "Equipos y refacciones" : PASOS[paso]}
-      </Text>
+      <View style={styles.tituloFila}>
+        <MaterialCommunityIcons color={colors.primary} name={ICONOS_PASO[paso]} size={28} />
+        <Text style={styles.tituloPaso} variant="headlineSmall">
+          {paso === 0 && esInstalacion ? "Equipos y refacciones" : PASOS[paso]}
+        </Text>
+      </View>
 
       {paso === PASO_FIRMA ? (
         <View style={styles.firmaPaso}>
@@ -503,9 +542,7 @@ export default function ReporteScreen() {
             <>
               {esInstalacion ? (
                 <>
-                  <Text style={styles.subtitulo} variant="titleMedium">
-                    Equipos instalados
-                  </Text>
+                  <Subtitulo icono="check-circle-outline">Equipos instalados</Subtitulo>
                   <Card mode="outlined" style={styles.card}>
                     {equiposLibres.length === 0 ? (
                       <Text style={[styles.cardContenido, { color: colors.onSurfaceVariant }]} variant="bodyMedium">
@@ -531,20 +568,19 @@ export default function ReporteScreen() {
                       ))
                     )}
                   </Card>
-                  <Text style={styles.subtitulo} variant="titleMedium">
-                    Refacciones
-                  </Text>
+                  <Subtitulo icono="cog-outline">Refacciones</Subtitulo>
                 </>
               ) : null}
               {gruposPorEquipo.map((g) => (
                 <View key={g.equipo?.idEquipoSerie ?? "todos"}>
                   {g.equipo ? (
-                    <Text style={styles.subtitulo} variant="titleMedium">
-                      {g.equipo.nombreEquipo}
-                      <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
-                        {g.equipo.noSerie ? `  ${g.equipo.noSerie}` : ""}
-                      </Text>
-                    </Text>
+                    <View style={styles.equipoGrupo}>
+                      <EquipoCabecera
+                        nombre={g.equipo.nombreEquipo}
+                        numero={ordenDeEquipo(g.equipo.idEquipoSerie) + 1}
+                        serie={g.equipo.noSerie}
+                      />
+                    </View>
                   ) : null}
                   {g.trabajos.map((t) => {
                     const clave = `r${t.idEquipoDetalleSerie}`;
@@ -568,6 +604,7 @@ export default function ReporteScreen() {
                           <View style={styles.chips}>
                             {ACCIONES.map((a) => (
                               <Chip
+                                icon={a.icono}
                                 key={a.clave}
                                 onPress={() => alternarAccion(t, a.clave)}
                                 selected={t[a.clave]}
@@ -603,9 +640,7 @@ export default function ReporteScreen() {
                         <View style={styles.cardCabecera}>
                           <View style={styles.cardTexto}>
                             <Text variant="titleMedium">{n.nombre}</Text>
-                            <Text style={{ color: colors.primary }} variant="bodySmall">
-                              Instalada nueva
-                            </Text>
+                            <Etiqueta texto="Nueva" {...VERDE} />
                           </View>
                           <Stepper
                             maximo={CANTIDAD_MAXIMA}
@@ -685,103 +720,70 @@ export default function ReporteScreen() {
 
           {paso === 2 ? (
             <>
+              <Dato icono="clipboard-text-outline" titulo="Observaciones antes del servicio">
+                {captura.observacionesAntes?.trim() || "Sin observaciones"}
+              </Dato>
+
+              <Subtitulo icono="pencil-outline">Observaciones para el próximo servicio</Subtitulo>
               <TextInput
-                label="Observaciones"
                 mode="outlined"
                 multiline
-                numberOfLines={4}
                 onChangeText={setObservaciones}
-                style={styles.campo}
+                style={styles.observaciones}
                 value={observaciones}
               />
-              <Text style={styles.subtitulo} variant="titleMedium">
-                Próximo servicio
-              </Text>
-              <View style={styles.chips}>
-                {PROXIMO_EN_MESES.map((meses) => {
-                  const fecha = sumarMeses(base, meses);
-                  return (
-                    <Chip
-                      key={meses}
-                      onPress={() => {
-                        setProximaFecha(fecha);
-                        setAviso(null);
-                      }}
-                      selected={proximaFecha === fecha}
-                      showSelectedOverlay
-                    >
-                      {meses === 1 ? "1 mes" : meses === 12 ? "1 año" : `${meses} meses`}
-                    </Chip>
-                  );
-                })}
-              </View>
-              <View style={styles.fechaHora}>
-                <Button
-                  contentStyle={styles.botonContenido}
-                  icon="calendar"
-                  mode="outlined"
-                  onPress={() => elegirFecha("date")}
-                  style={styles.fecha}
-                >
-                  {proximaFecha ? fechaLarga(proximaFecha) : "Elegir fecha"}
-                </Button>
-                <Button
-                  contentStyle={styles.botonContenido}
-                  icon="clock-outline"
-                  mode="outlined"
-                  onPress={() => elegirFecha("time")}
-                >
-                  {proximaHora}
-                </Button>
-              </View>
-              {selectorIos ? (
-                <DateTimePicker
-                  mode={selectorIos}
-                  onChange={(evento, valor) => {
-                    setSelectorIos(null);
-                    if (evento.type === "set" && valor) guardarFecha(selectorIos, valor);
-                  }}
-                  value={deFecha(proximaFecha || aFecha(new Date()), proximaHora)}
-                />
-              ) : null}
+              <HelperText style={styles.opcional} type="info">
+                Opcional
+              </HelperText>
+
+              <Divider style={styles.separador} />
+              <Dato icono="calendar-month-outline" titulo="Próximo servicio">
+                {fechaLarga(captura.proximaFecha)}
+              </Dato>
             </>
           ) : null}
 
           {paso === 3 ? (
             <>
               {esInstalacion ? (
-                <Resumen onEditar={() => setPaso(0)} titulo="Equipos instalados">
+                <Resumen icono="check-circle-outline" onEditar={() => setPaso(0)} titulo="Equipos instalados">
                   {instaladosTexto}
                 </Resumen>
               ) : null}
-              <Resumen onEditar={() => setPaso(0)} titulo="Refacciones">
-                {refaccionesTexto(trabajos, nuevas)}
+              <Resumen icono="cog-outline" onEditar={() => setPaso(0)} titulo="Equipos y refacciones">
+                <ResumenRefacciones equipos={captura.equipos} nuevas={nuevas} trabajos={trabajos} />
               </Resumen>
-              <Resumen onEditar={() => setPaso(1)} titulo="Insumos">
-                {insumos.length === 0 ? "Ninguno" : insumos.map((i) => `${i.nombre} × ${i.cantidad}`).join("\n")}
+              <Resumen icono="flask-outline" onEditar={() => setPaso(1)} titulo="Insumos">
+                <ResumenInsumos insumos={insumos} />
               </Resumen>
-              <Resumen onEditar={() => setPaso(2)} titulo="Próximo servicio">
-                {`${fechaLarga(proximaFecha)} · ${proximaHora}`}
+              <Resumen icono="note-text-outline" onEditar={() => setPaso(2)} titulo="Observaciones">
+                <Nota>{observaciones.trim() || "Sin observaciones"}</Nota>
               </Resumen>
-              <Resumen onEditar={() => setPaso(2)} titulo="Observaciones">
-                {observaciones.trim() || "Sin observaciones"}
+              <Resumen icono="calendar-month-outline" titulo="Próximo servicio">
+                {fechaLarga(captura.proximaFecha)}
               </Resumen>
             </>
           ) : null}
 
           {paso === PASO_CONFIRMAR ? (
             <>
-              <Resumen titulo="Cliente">{captura.cliente}</Resumen>
-              {esInstalacion ? <Resumen titulo="Equipos instalados">{instaladosTexto}</Resumen> : null}
-              <Resumen titulo="Refacciones">{refaccionesTexto(trabajos, nuevas)}</Resumen>
-              <Resumen titulo="Insumos">
-                {insumos.length === 0 ? "Ninguno" : insumos.map((i) => `${i.nombre} × ${i.cantidad}`).join("\n")}
+              <Resumen icono="store-outline" titulo="Cliente">
+                {captura.cliente}
               </Resumen>
-              <Resumen titulo="Observaciones antes del servicio">
-                {captura.observacionesAntes?.trim() || "Sin observaciones"}
+              {esInstalacion ? (
+                <Resumen icono="check-circle-outline" titulo="Equipos instalados">
+                  {instaladosTexto}
+                </Resumen>
+              ) : null}
+              <Resumen icono="cog-outline" titulo="Equipos y refacciones">
+                <ResumenRefacciones equipos={captura.equipos} nuevas={nuevas} trabajos={trabajos} />
               </Resumen>
-              <Resumen titulo="Observaciones después del servicio">
-                {observaciones.trim() || "Sin observaciones"}
+              <Resumen icono="flask-outline" titulo="Insumos">
+                <ResumenInsumos insumos={insumos} />
+              </Resumen>
+              <Resumen icono="note-text-outline" titulo="Observaciones">
+                <Nota titulo="Antes del servicio">{captura.observacionesAntes?.trim() || "Sin observaciones"}</Nota>
+                <Nota titulo="Después del servicio">{observaciones.trim() || "Sin observaciones"}</Nota>
               </Resumen>
               <Card mode="outlined" style={styles.card}>
                 <View style={styles.cardContenido}>
@@ -830,7 +832,7 @@ export default function ReporteScreen() {
             onPress={siguiente}
             style={styles.boton}
           >
-            {ultimo ? "Confirmar" : paso === 3 ? "Pasar a firma" : "Siguiente"}
+            {ultimo ? "Realizado" :paso === 3 ? "Pasar a firma" : pasoVacio ? "Omitir" : "Siguiente"}
           </Button>
         </View>
       </Surface>
@@ -926,13 +928,26 @@ export default function ReporteScreen() {
   );
 }
 
-function Resumen({ titulo, children, onEditar }: { titulo: string; children: string; onEditar?: () => void }) {
+type Icono = keyof typeof MaterialCommunityIcons.glyphMap;
+
+function Resumen({
+  icono,
+  titulo,
+  children,
+  onEditar,
+}: {
+  icono?: Icono;
+  titulo: string;
+  children: ReactNode;
+  onEditar?: () => void;
+}) {
   const { colors } = useTheme();
   return (
     <Card mode="outlined" style={styles.card}>
       <View style={styles.cardContenido}>
         <View style={styles.cardCabecera}>
-          <Text style={[styles.cardTexto, { color: colors.onSurfaceVariant }]} variant="labelLarge">
+          {icono ? <MaterialCommunityIcons color={colors.primary} name={icono} size={22} /> : null}
+          <Text style={styles.cardTexto} variant="titleMedium">
             {titulo}
           </Text>
           {onEditar ? (
@@ -941,13 +956,256 @@ function Resumen({ titulo, children, onEditar }: { titulo: string; children: str
             </Button>
           ) : null}
         </View>
-        <Text variant="bodyLarge">{children}</Text>
+        {typeof children === "string" ? <Text variant="bodyLarge">{children}</Text> : children}
       </View>
     </Card>
   );
 }
 
+function Subtitulo({ icono, children }: { icono: Icono; children: string }) {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.subtitulo}>
+      <MaterialCommunityIcons color={colors.primary} name={icono} size={22} />
+      <Text style={styles.subtituloTexto} variant="titleMedium">
+        {children}
+      </Text>
+    </View>
+  );
+}
+
+/** Numbered by the unit's place in the contract, so the same unit keeps its number on every screen. */
+function EquipoCabecera({ numero, nombre, serie }: { numero: number; nombre: string; serie: string }) {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.equipoNombre}>
+      <Text variant="titleSmall">{`${numero}. ${nombre}`}</Text>
+      {serie ? (
+        <Text style={{ color: colors.onSurfaceVariant }} variant="bodySmall">
+          {`Serie ${serie}`}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/** A colored tag that says what was done, so it reads before the part's name. */
+function Etiqueta({ texto, color, fondo }: { texto: string; color: string; fondo: string }) {
+  return (
+    <View style={[styles.etiqueta, { backgroundColor: fondo }]}>
+      <Text style={{ color }} variant="labelMedium">
+        {texto}
+      </Text>
+    </View>
+  );
+}
+
+const VERDE = { color: "#1B6D2F", fondo: "#D4F0DA" };
+
+/** Each unit in its own box, with what was done to each of its parts. */
+function ResumenRefacciones({
+  equipos,
+  trabajos,
+  nuevas,
+}: {
+  equipos: { idEquipoSerie: number; nombreEquipo: string; noSerie: string }[];
+  trabajos: Trabajo[];
+  nuevas: PiezaNueva[];
+}) {
+  const { colors } = useTheme();
+  const estilos: Record<Accion, { texto: string; color: string; fondo: string }> = {
+    cambio: { texto: "Cambio", color: colors.onPrimaryContainer, fondo: colors.primaryContainer },
+    limpieza: { texto: "Limpieza", color: "#00504F", fondo: "#CDEBEA" },
+    verificacion: { texto: "Verificación", color: colors.onTertiaryContainer, fondo: colors.tertiaryContainer },
+    retirar: { texto: "Desinstalada", color: colors.onErrorContainer, fondo: colors.errorContainer },
+  };
+  const grupos = equipos
+    .map((e, i) => ({
+      numero: i + 1,
+      equipo: e,
+      partes: [
+        ...trabajos
+          .filter((t) => t.idEquipoSerie === e.idEquipoSerie)
+          .map((t) => ({
+            clave: `t-${t.idEquipoDetalleSerie}`,
+            etiquetas: ACCIONES.filter((a) => t[a.clave]).map((a) => estilos[a.clave]),
+            pieza: t.cambio ? `${t.cantidad}× ${t.nombre}` : t.nombre,
+          })),
+        ...nuevas
+          .filter((n) => n.idEquipoSerie === e.idEquipoSerie)
+          .map((n) => ({
+            clave: `n-${n.idRefaccion}`,
+            etiquetas: [{ texto: "Nueva", ...VERDE }],
+            pieza: `${n.cantidad}× ${n.nombre}`,
+          })),
+      ],
+    }))
+    .filter((g) => g.partes.length > 0);
+
+  if (grupos.length === 0) return <Text variant="bodyLarge">Ninguna</Text>;
+  return (
+    <View style={styles.grupos}>
+      {grupos.map(({ numero, equipo, partes }) => (
+        <View key={equipo.idEquipoSerie} style={[styles.equipoCaja, { borderColor: colors.outlineVariant }]}>
+          <View style={styles.equipoCabecera}>
+            <EquipoCabecera nombre={equipo.nombreEquipo} numero={numero} serie={equipo.noSerie} />
+          </View>
+          <Divider />
+          <View style={styles.partes}>
+            {partes.map((p) => (
+              <View key={p.clave} style={styles.parte}>
+                <View style={styles.etiquetas}>
+                  {p.etiquetas.map((e) => (
+                    <Etiqueta key={e.texto} {...e} />
+                  ))}
+                </View>
+                <Text style={styles.parteNombre} variant="bodyMedium">
+                  {p.pieza}
+                </Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function ResumenInsumos({ insumos }: { insumos: Insumo[] }) {
+  const { colors } = useTheme();
+  if (insumos.length === 0) return <Text variant="bodyLarge">Ninguno</Text>;
+  return (
+    <View style={styles.partes}>
+      {insumos.map((i) => (
+        <View key={i.idRefaccion} style={styles.insumo}>
+          <View style={[styles.insumoCantidad, { backgroundColor: colors.surfaceVariant }]}>
+            <Text variant="titleSmall">{`${i.cantidad}×`}</Text>
+          </View>
+          <Text style={styles.parteNombre} variant="bodyMedium">
+            {i.nombre}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/** Free text set apart on a tinted block, with an optional caption when there are several. */
+function Nota({ titulo, children }: { titulo?: string; children: string }) {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.nota}>
+      {titulo ? (
+        <Text style={{ color: colors.onSurfaceVariant }} variant="labelMedium">
+          {titulo}
+        </Text>
+      ) : null}
+      <View style={[styles.notaTexto, { backgroundColor: colors.elevation.level1 }]}>
+        <Text variant="bodyMedium">{children}</Text>
+      </View>
+    </View>
+  );
+}
+
+/** Read-only information: plain text, so the only box on screen is the one to type in. */
+function Dato({
+  icono,
+  titulo,
+  children,
+}: {
+  icono: keyof typeof MaterialCommunityIcons.glyphMap;
+  titulo: string;
+  children: string;
+}) {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.dato}>
+      <MaterialCommunityIcons color={colors.primary} name={icono} size={24} />
+      <View style={styles.datoTexto}>
+        <Text style={{ color: colors.onSurfaceVariant }} variant="labelMedium">
+          {titulo}
+        </Text>
+        <Text variant="bodyLarge">{children}</Text>
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  grupos: {
+    gap: 12,
+  },
+  equipoCaja: {
+    borderWidth: 1,
+    borderRadius: 12,
+  },
+  equipoCabecera: {
+    padding: 12,
+  },
+  equipoNombre: {
+    gap: 2,
+  },
+  partes: {
+    gap: 10,
+    padding: 12,
+  },
+  parte: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  etiquetas: {
+    gap: 4,
+  },
+  etiqueta: {
+    alignSelf: "flex-start",
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  parteNombre: {
+    flex: 1,
+  },
+  insumo: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  insumoCantidad: {
+    minWidth: 44,
+    height: 44,
+    borderRadius: 10,
+    paddingHorizontal: 6,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  nota: {
+    gap: 6,
+  },
+  notaTexto: {
+    borderRadius: 10,
+    padding: 12,
+  },
+  dato: {
+    flexDirection: "row",
+    gap: 12,
+    paddingVertical: 4,
+    marginBottom: 24,
+  },
+  datoTexto: {
+    flex: 1,
+    gap: 2,
+  },
+  observaciones: {
+    minHeight: 120,
+    textAlignVertical: "top",
+  },
+  opcional: {
+    marginBottom: 16,
+  },
+  separador: {
+    marginBottom: 20,
+  },
   centro: {
     flex: 1,
     alignItems: "center",
@@ -972,8 +1230,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 16,
   },
   tituloPaso: {
-    marginHorizontal: 16,
-    marginBottom: 12,
+    flex: 1,
   },
   contenido: {
     paddingHorizontal: 16,
@@ -986,19 +1243,21 @@ const styles = StyleSheet.create({
   },
   card: {
     marginBottom: 12,
+    backgroundColor: "#FFFFFF",
   },
   cardContenido: {
     padding: 16,
     paddingTop: 8,
-    gap: 8,
+    gap: 12,
   },
   cardCabecera: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 10,
+    minHeight: 40,
   },
   cardTexto: {
     flex: 1,
-    paddingTop: 8,
   },
   chips: {
     flexDirection: "row",
@@ -1014,15 +1273,23 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   subtitulo: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
     marginBottom: 8,
   },
-  fechaHora: {
-    flexDirection: "row",
-    gap: 8,
-    marginTop: 16,
-  },
-  fecha: {
+  subtituloTexto: {
     flex: 1,
+  },
+  tituloFila: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginHorizontal: 16,
+    marginBottom: 12,
+  },
+  equipoGrupo: {
+    marginBottom: 8,
   },
   botonContenido: {
     height: 48,
