@@ -64,11 +64,11 @@ export async function canUseBiometrics() {
 
 export async function getBiometricLabel() {
   const types = await LocalAuthentication.supportedAuthenticationTypesAsync();
-  if (types.includes(LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION)) {
-    return 'Entrar con Face ID o huella';
-  }
   if (types.includes(LocalAuthentication.AuthenticationType.FINGERPRINT)) {
-    return 'Entrar con huella';
+    return 'Entrar con huella digital';
+  }
+  if (types.includes(LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION)) {
+    return 'Entrar con Face ID';
   }
   return 'Entrar con biometria';
 }
