@@ -1,7 +1,15 @@
 import { router } from "expo-router";
 import { AxiosError } from "axios";
-import { useEffect, useState } from "react";
-import { Image, KeyboardAvoidingView, Platform, StyleSheet, Text } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import {
+  Image,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollViewInstance,
+  StyleSheet,
+  Text,
+} from "react-native";
 
 import { Button, Card, Screen, TextField, colors, spacing } from "@/design-system";
 import {
@@ -25,6 +33,28 @@ export default function LoginScreen() {
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricLabel, setBiometricLabel] = useState("Entrar con biometría");
   const [isBiometricLoading, setIsBiometricLoading] = useState(false);
+  const [tecladoAbierto, setTecladoAbierto] = useState(false);
+  const scrollRef = useRef<ScrollViewInstance>(null);
+
+  useEffect(() => {
+    const mostrar = Keyboard.addListener("keyboardDidShow", () =>
+      setTecladoAbierto(true)
+    );
+    const ocultar = Keyboard.addListener("keyboardDidHide", () =>
+      setTecladoAbierto(false)
+    );
+
+    return () => {
+      mostrar.remove();
+      ocultar.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!tecladoAbierto) return;
+    const id = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
+    return () => clearTimeout(id);
+  }, [tecladoAbierto]);
 
   useEffect(() => {
     let isMounted = true;
@@ -126,13 +156,13 @@ export default function LoginScreen() {
       keyboardVerticalOffset={Platform.OS === "ios" ? 80 : 0}
       style={styles.keyboard}
     >
-      <Screen>
+      <Screen scrollRef={scrollRef}>
         <Card style={styles.card}>
           <Image
             accessibilityLabel="Purifreze"
             resizeMode="contain"
             source={require("@/assets/images/PURIFREZE_LOGO_SERVICIOS.png")}
-            style={styles.logo}
+            style={tecladoAbierto ? styles.logoChico : styles.logo}
           />
 
           <TextField
@@ -184,6 +214,11 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     height: 180,
     width: 180,
+  },
+  logoChico: {
+    alignSelf: "center",
+    height: 96,
+    width: 96,
   },
   error: {
     color: colors.dangerText,

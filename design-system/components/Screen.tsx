@@ -1,5 +1,11 @@
-import { PropsWithChildren, ReactElement } from "react";
-import { RefreshControlProps, ScrollView, StyleSheet, View } from "react-native";
+import { PropsWithChildren, ReactElement, Ref } from "react";
+import {
+  RefreshControlProps,
+  ScrollView,
+  ScrollViewInstance,
+  StyleSheet,
+  View,
+} from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { colors, spacing } from "../theme";
@@ -8,6 +14,7 @@ type ScreenProps = PropsWithChildren<{
   scroll?: boolean;
   scrollEnabled?: boolean;
   refreshControl?: ReactElement<RefreshControlProps>;
+  scrollRef?: Ref<ScrollViewInstance>;
 }>;
 
 export function Screen({
@@ -15,6 +22,7 @@ export function Screen({
   scroll = true,
   scrollEnabled = true,
   refreshControl,
+  scrollRef,
 }: ScreenProps) {
   if (!scroll) {
     return (
@@ -27,6 +35,7 @@ export function Screen({
   return (
     <SafeAreaView style={styles.safeArea}>
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
         refreshControl={refreshControl}
