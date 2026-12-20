@@ -1,4 +1,5 @@
-import axios from 'axios';
+import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 
 const api = axios.create({
@@ -12,5 +13,45 @@ api.interceptors.request.use(async (config) => {
   if (token) config.headers.Authorization = token;
   return config;
 });
+
+// ---- Offline reads ----
+// Technicians often lose signal on site: every GET keeps its last answer on the phone and,
+// when the server can't be reached at all, that answer is served instead of failing.
+
+function archivoDeCache(config: InternalAxiosRequestConfig) {
+  const clave = `${config.url ?? ''}|${JSON.stringify(config.params ?? {})}`;
+  let hash = 5381;
+  for (let i = 0; i < clave.length; i++) hash = ((hash << 5) + hash + clave.charCodeAt(i)) | 0;
+  return new File(Paths.document, `cache-get-${(hash >>> 0).toString(36)}.json`);
+}
+
+api.interceptors.response.use(
+  (respuesta) => {
+    if (respuesta.config.method === 'get') {
+      try {
+        const f = archivoDeCache(respuesta.config);
+        if (!f.exists) f.create();
+        f.write(JSON.stringify(respuesta.data)).catch(() => undefined);
+      } catch {
+        // A missing copy only means this screen won't open without signal.
+      }
+    }
+    return respuesta;
+  },
+  (err) => {
+    const config = err instanceof AxiosError ? err.config : undefined;
+    if (config?.method === 'get' && !err.response) {
+      try {
+        const f = archivoDeCache(config);
+        if (f.exists) {
+          return { data: JSON.parse(f.textSync()), status: 200, statusText: 'OK', headers: {}, config };
+        }
+      } catch {
+        // Fall through to the original error.
+      }
+    }
+    return Promise.reject(err);
+  },
+);
 
 export default api;

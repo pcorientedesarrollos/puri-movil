@@ -24,8 +24,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Buscador, FirmaPad, Stepper } from "@/components/reporte";
 import { borrarBorrador, guardarBorrador, leerBorrador } from "@/services/borrador";
+import { alCambiarEnvios, encolarEnvio, esFaltaDeConexion, leerEnvio, quitarEnvio } from "@/services/envios";
 import { fechaLarga } from "@/services/rutas";
-import { CapturaServicio, finalizarServicio, getCaptura } from "@/services/servicios";
+import { CapturaServicio, FinalizarPayload, finalizarServicio, getCaptura } from "@/services/servicios";
 
 const PASOS = [
   "Refacciones",
@@ -137,6 +138,8 @@ function reporteDelBorrador(data: CapturaServicio, borrador: Partial<Reporte>): 
   };
 }
 
+type Terminado = { estado: "enviado" | "en-espera"; cliente: string; proximaFecha: string };
+
 export default function ReporteScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { colors } = useTheme();
@@ -160,7 +163,13 @@ export default function ReporteScreen() {
   const [parteElegida, setParteElegida] = useState<number | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
-  const [enviado, setEnviado] = useState(false);
+  /** The report left this screen: sent, or kept on the phone until there is signal. */
+  const [terminado, setTerminado] = useState<Terminado | null>(() => {
+    const envio = leerEnvio(id);
+    return envio && envio.rechazo === null
+      ? { estado: "en-espera", cliente: envio.cliente, proximaFecha: envio.payload.proximo.fecha }
+      : null;
+  });
   /** The draft was read: from here on every change is saved. */
   const [borradorListo, setBorradorListo] = useState(false);
 
@@ -186,15 +195,25 @@ export default function ReporteScreen() {
   const aplicarAlCargar = useEffectEvent(aplicar);
 
   useEffect(() => {
+    // Already finished and waiting for signal: there is nothing to fill in.
+    if (leerEnvio(id)?.rechazo === null) return;
     Promise.all([getCaptura(id), leerBorrador<Reporte>(id)])
       .then(([data, borrador]) => {
         setCaptura(data);
         // A service the office already closed has nothing left to resume.
         if (data.bloqueo) {
           borrarBorrador(id);
+          quitarEnvio(id);
           return;
         }
-        aplicarAlCargar(borrador ? reporteDelBorrador(data, borrador) : reporteNuevo(data));
+        // A report the server refused comes back here to be corrected, with its reason in sight.
+        const rechazado = leerEnvio(id);
+        const guardado = rechazado ? (rechazado.reporte as Partial<Reporte>) : borrador;
+        if (rechazado) {
+          quitarEnvio(id);
+          setAviso(rechazado.rechazo);
+        }
+        aplicarAlCargar(guardado ? reporteDelBorrador(data, guardado) : reporteNuevo(data));
         setBorradorListo(true);
       })
       .catch((err: AxiosError<{ message?: string }>) =>
@@ -202,9 +221,18 @@ export default function ReporteScreen() {
       );
   }, [id]);
 
+  // A report waiting for signal may be sent in the background while this screen is open.
+  useEffect(
+    () =>
+      alCambiarEnvios(() =>
+        setTerminado((t) => (t?.estado === "en-espera" && !leerEnvio(id) ? { ...t, estado: "enviado" } : t)),
+      ),
+    [id],
+  );
+
   // Saved shortly after each change, so closing the app loses at most the last keystrokes.
   useEffect(() => {
-    if (!captura || !borradorListo || enviado) return;
+    if (!captura || !borradorListo || terminado) return;
     const actual: Reporte = {
       paso,
       instalados,
@@ -225,7 +253,7 @@ export default function ReporteScreen() {
     id,
     captura,
     borradorListo,
-    enviado,
+    terminado,
     paso,
     instalados,
     trabajos,
@@ -245,6 +273,51 @@ export default function ReporteScreen() {
 
   // Back (header or phone button) goes to the previous step instead of leaving the report.
   const liberarSalida = usePreventRemove(paso > 0, retroceder);
+
+  if (terminado) {
+    const enEspera = terminado.estado === "en-espera";
+    return (
+      <View style={[styles.pantalla, { backgroundColor: colors.background }]}>
+        <Stack.Screen
+          options={{ title: enEspera ? "Reporte guardado" : "Reporte enviado", headerBackVisible: false }}
+        />
+        <ScrollView contentContainerStyle={styles.exito}>
+          <View style={[styles.exitoIcono, { backgroundColor: enEspera ? "#FFF0D6" : "#e6f5ea" }]}>
+            <MaterialCommunityIcons
+              color={enEspera ? "#8A5A00" : "#248a3d"}
+              name={enEspera ? "cloud-upload-outline" : "check-bold"}
+              size={56}
+            />
+          </View>
+          <Text style={styles.exitoTitulo} variant="headlineSmall">
+            {enEspera ? "Pendiente de envío" : "Servicio realizado"}
+          </Text>
+          <Text style={[styles.exitoTexto, { color: colors.onSurfaceVariant }]} variant="bodyLarge">
+            {terminado.cliente}
+          </Text>
+          {enEspera ? (
+            <Text style={[styles.exitoTexto, { color: colors.onSurfaceVariant }]} variant="bodyMedium">
+              No hay conexión. El reporte quedó guardado en el teléfono y se enviará solo en cuanto haya señal.
+            </Text>
+          ) : null}
+
+          <Card mode="outlined" style={styles.exitoCard}>
+            <View style={styles.cardContenido}>
+              <Text style={{ color: colors.onSurfaceVariant }} variant="labelLarge">
+                Próximo servicio
+              </Text>
+              <Text variant="bodyLarge">{fechaLarga(terminado.proximaFecha)}</Text>
+            </View>
+          </Card>
+        </ScrollView>
+        <Surface elevation={2} style={[styles.barra, { paddingBottom: insets.bottom + 12 }]}>
+          <Button contentStyle={styles.botonContenido} mode="contained" onPress={() => router.back()}>
+            Listo
+          </Button>
+        </Surface>
+      </View>
+    );
+  }
 
   if (!captura) {
     return (
@@ -423,7 +496,7 @@ export default function ReporteScreen() {
   function enviar() {
     if (!captura || !firma) return;
     setEnviando(true);
-    finalizarServicio(id, {
+    const payload: FinalizarPayload = {
       equiposInstalados: esInstalacion ? instalados : undefined,
       piezasInstaladas: nuevas.map(({ idEquipoSerie, idRefaccion, cantidad }) => ({
         idEquipoSerie,
@@ -450,15 +523,28 @@ export default function ReporteScreen() {
       observaciones: observaciones.trim(),
       proximo: { fecha: captura.proximaFecha, hora: HORA_PROXIMO },
       firma: { nombre: nombreFirma.trim(), imagen: firma },
-    })
-      .then(() => {
-        liberarSalida();
-        borrarBorrador(id);
-        setEnviado(true);
+    };
+    const datos = { cliente: captura.cliente, proximaFecha: captura.proximaFecha };
+    const salir = (estado: Terminado["estado"]) => {
+      liberarSalida();
+      borrarBorrador(id);
+      setTerminado({ estado, ...datos });
+    };
+    finalizarServicio(id, payload)
+      .then(() => salir("enviado"))
+      .catch(async (err: AxiosError<{ message?: string }>) => {
+        if (!esFaltaDeConexion(err)) {
+          setAviso(err.response?.data?.message ?? "No se pudo enviar el reporte.");
+          return;
+        }
+        const reporte: Reporte = { paso, instalados, trabajos, nuevas, insumos, observaciones, nombreFirma, firma };
+        try {
+          await encolarEnvio({ idServicio: id, cliente: captura.cliente, payload, reporte });
+          salir("en-espera");
+        } catch {
+          setAviso("No hay conexión y no se pudo guardar el reporte en el teléfono. Intenta de nuevo.");
+        }
       })
-      .catch((err: AxiosError<{ message?: string }>) =>
-        setAviso(err.response?.data?.message ?? "No se pudo enviar el reporte. Revisa tu conexión."),
-      )
       .finally(() => setEnviando(false));
   }
 
@@ -469,38 +555,6 @@ export default function ReporteScreen() {
     (paso === 1 && insumos.length === 0) ||
     (paso === 2 && !observaciones.trim());
 
-  if (enviado) {
-    return (
-      <View style={[styles.pantalla, { backgroundColor: colors.background }]}>
-        <Stack.Screen options={{ title: "Reporte enviado", headerBackVisible: false }} />
-        <ScrollView contentContainerStyle={styles.exito}>
-          <View style={[styles.exitoIcono, { backgroundColor: "#e6f5ea" }]}>
-            <MaterialCommunityIcons color="#248a3d" name="check-bold" size={56} />
-          </View>
-          <Text style={styles.exitoTitulo} variant="headlineSmall">
-            Servicio realizado
-          </Text>
-          <Text style={[styles.exitoTexto, { color: colors.onSurfaceVariant }]} variant="bodyLarge">
-            {captura.cliente}
-          </Text>
-
-          <Card mode="outlined" style={styles.exitoCard}>
-            <View style={styles.cardContenido}>
-              <Text style={{ color: colors.onSurfaceVariant }} variant="labelLarge">
-                Próximo servicio
-              </Text>
-              <Text variant="bodyLarge">{fechaLarga(captura.proximaFecha)}</Text>
-            </View>
-          </Card>
-        </ScrollView>
-        <Surface elevation={2} style={[styles.barra, { paddingBottom: insets.bottom + 12 }]}>
-          <Button contentStyle={styles.botonContenido} mode="contained" onPress={() => router.back()}>
-            Listo
-          </Button>
-        </Surface>
-      </View>
-    );
-  }
 
   return (
     <View style={[styles.pantalla, { backgroundColor: colors.background }]}>

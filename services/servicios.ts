@@ -137,6 +137,7 @@ export type FinalizarPayload = {
 };
 
 export async function finalizarServicio(id: number | string, payload: FinalizarPayload) {
-  const { data } = await api.post(`/rutas/servicios/${id}/finalizar`, payload);
+  // With weak signal a request can hang forever; giving up lets the report wait for a better moment.
+  const { data } = await api.post(`/rutas/servicios/${id}/finalizar`, payload, { timeout: 60_000 });
   return data;
 }

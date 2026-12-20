@@ -3,6 +3,7 @@ import { Tabs } from "expo-router/tabs";
 import { BottomNavigation } from "react-native-paper";
 
 import { AvisoBorrador } from "@/components/aviso-borrador";
+import { EnviosPendientes } from "@/components/envios-pendientes";
 import { theme } from "@/constants/theme";
 
 type IconName = keyof typeof MaterialCommunityIcons.glyphMap;
@@ -55,6 +56,7 @@ export default function AppLayout() {
         <Tabs.Screen name="perfil" options={{ title: "Perfil" }} />
       </Tabs>
       <AvisoBorrador />
+      <EnviosPendientes />
     </>
   );
 }
