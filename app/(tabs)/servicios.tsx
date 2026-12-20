@@ -19,6 +19,7 @@ import { fechaLarga, hoyKey, nombreMes, tipoServicioTexto } from "@/services/rut
 import { getServiciosDelMes, ServicioResumen } from "@/services/servicios";
 
 type Vista = "lista" | "calendario";
+type Periodo = "proximos" | "anteriores";
 
 /** A route of the day with its stops, or a single service without route. */
 type Bloque = { idRuta: number | null; servicios: ServicioResumen[] };
@@ -34,6 +35,15 @@ function sumarMeses(mes: string, cantidad: number) {
   const [anio, numero] = mes.split("-").map(Number);
   const fecha = new Date(anio, numero - 1 + cantidad, 1);
   return `${fecha.getFullYear()}-${String(fecha.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function ultimoDia(mes: string) {
+  const [anio, numero] = mes.split("-").map(Number);
+  return `${mes}-${String(new Date(anio, numero, 0).getDate()).padStart(2, "0")}`;
+}
+
+function periodoDe(fecha: string, hoy: string): Periodo {
+  return fecha < hoy ? "anteriores" : "proximos";
 }
 
 function capitalizar(texto: string) {
@@ -86,6 +96,7 @@ export default function ServiciosScreen() {
   const { colors } = useTheme();
   const hoy = hoyKey();
   const [vista, setVista] = useState<Vista>("lista");
+  const [periodo, setPeriodo] = useState<Periodo>("proximos");
   const [mes, setMes] = useState(() => mesDe(hoy));
   const [diaElegido, setDiaElegido] = useState(hoy);
   const [datos, setDatos] = useState<{ mes: string; servicios: ServicioResumen[] } | null>(null);
@@ -93,8 +104,6 @@ export default function ServiciosScreen() {
   const [recargando, setRecargando] = useState(false);
 
   const scroll = useRef<ScrollViewInstance>(null);
-  const posiciones = useRef<Record<string, number>>({});
-  const irAHoyPendiente = useRef(true);
 
   const cargar = useCallback(
     () =>
@@ -125,45 +134,58 @@ export default function ServiciosScreen() {
     cargar().finally(() => setRecargando(false));
   }
 
-  function cambiarMes(cantidad: number) {
-    const nuevo = sumarMeses(mes, cantidad);
-    posiciones.current = {};
-    setMes(nuevo);
-    setDiaElegido(nuevo === mesDe(hoy) ? hoy : `${nuevo}-01`);
+  function arriba() {
     scroll.current?.scrollTo({ y: 0, animated: false });
   }
 
+  /** The calendar opens on today, yesterday, or the month edge closest to today. */
+  function diaInicial(mesDestino: string, periodoDestino: Periodo) {
+    const actual = mesDe(hoy);
+    if (mesDestino < actual) return ultimoDia(mesDestino);
+    if (mesDestino > actual) return `${mesDestino}-01`;
+    if (periodoDestino === "proximos") return hoy;
+    const ayer = new Date(`${hoy}T12:00:00`);
+    ayer.setDate(ayer.getDate() - 1);
+    const fecha = `${ayer.getFullYear()}-${String(ayer.getMonth() + 1).padStart(2, "0")}-${String(ayer.getDate()).padStart(2, "0")}`;
+    return mesDe(fecha) === mesDestino ? fecha : hoy;
+  }
+
+  /** Past months open on Anteriores and future ones on Próximos. */
+  function cambiarMes(cantidad: number) {
+    const nuevo = sumarMeses(mes, cantidad);
+    const actual = mesDe(hoy);
+    const nuevoPeriodo: Periodo = nuevo < actual ? "anteriores" : nuevo > actual ? "proximos" : periodo;
+    setMes(nuevo);
+    setPeriodo(nuevoPeriodo);
+    setDiaElegido(diaInicial(nuevo, nuevoPeriodo));
+    arriba();
+  }
+
+  function cambiarPeriodo(nuevo: Periodo) {
+    setPeriodo(nuevo);
+    setDiaElegido(diaInicial(mes, nuevo));
+    arriba();
+  }
+
+  function elegirDia(fecha: string) {
+    setDiaElegido(fecha);
+    setPeriodo(periodoDe(fecha, hoy));
+  }
+
   function irAHoy() {
+    setPeriodo("proximos");
     setDiaElegido(hoy);
-    if (mes !== mesDe(hoy)) {
-      posiciones.current = {};
-      irAHoyPendiente.current = true;
-      setMes(mesDe(hoy));
-      return;
-    }
-    const y = posicionDeHoy();
-    if (y !== null) scroll.current?.scrollTo({ y, animated: true });
-  }
-
-  /** Today's section, or the next day with services when today has none. */
-  function posicionDeHoy() {
-    const fechas = Object.keys(posiciones.current).sort();
-    const destino = fechas.find((fecha) => fecha >= hoy);
-    return destino ? posiciones.current[destino] : null;
-  }
-
-  function registrarPosicion(fecha: string, y: number) {
-    posiciones.current[fecha] = y;
-    if (irAHoyPendiente.current && fecha >= hoy && posicionDeHoy() === y) {
-      irAHoyPendiente.current = false;
-      scroll.current?.scrollTo({ y, animated: false });
-    }
+    setMes(mesDe(hoy));
+    arriba();
   }
 
   const [anio, numeroMes] = mes.split("-").map(Number);
   const cargando = datos?.mes !== mes;
-  const dias = porDia(datos && !cargando ? datos.servicios : []);
+  const diasDelMes = porDia(datos && !cargando ? datos.servicios : []);
+  const dias = new Map(Array.from(diasDelMes).filter(([fecha]) => periodoDe(fecha, hoy) === periodo));
   const fechas = Array.from(dias.keys()).sort();
+  if (periodo === "anteriores") fechas.reverse();
+  const textoPeriodo = periodo === "proximos" ? "próximos" : "anteriores";
 
   return (
     <View style={[styles.pantalla, { backgroundColor: colors.background }]}>
@@ -186,6 +208,16 @@ export default function ServiciosScreen() {
         style={styles.segmentos}
         value={vista}
       />
+      <SegmentedButtons
+        buttons={[
+          { value: "proximos", label: "Próximos", icon: "calendar-arrow-right" },
+          { value: "anteriores", label: "Anteriores", icon: "history" },
+        ]}
+        density="small"
+        onValueChange={(valor) => cambiarPeriodo(valor as Periodo)}
+        style={styles.segmentosPeriodo}
+        value={periodo}
+      />
 
       <ScrollView
         contentContainerStyle={styles.contenido}
@@ -207,11 +239,11 @@ export default function ServiciosScreen() {
         {!cargando && !error && vista === "lista" ? (
           fechas.length === 0 ? (
             <Text style={[styles.vacio, { color: colors.onSurfaceVariant }]} variant="bodyLarge">
-              Sin servicios en {nombreMes(numeroMes)}.
+              Sin servicios {textoPeriodo} en {nombreMes(numeroMes)}.
             </Text>
           ) : (
             fechas.map((fecha) => (
-              <View key={fecha} onLayout={(e) => registrarPosicion(fecha, e.nativeEvent.layout.y)}>
+              <View key={fecha}>
                 <EncabezadoDia fecha={fecha} hoy={hoy} />
                 <Bloques servicios={dias.get(fecha) ?? []} />
               </View>
@@ -227,7 +259,7 @@ export default function ServiciosScreen() {
               diaElegido={diaElegido}
               hoy={hoy}
               mes={numeroMes}
-              onElegir={setDiaElegido}
+              onElegir={elegirDia}
             />
             <EncabezadoDia fecha={diaElegido} hoy={hoy} />
             {dias.has(diaElegido) ? (
@@ -304,7 +336,7 @@ function FilaServicio({ servicio, parada }: { servicio: ServicioResumen; parada:
           </View>
         ) : null}
         <View style={[styles.punto, { backgroundColor: estadoDe(servicio.status).color }]} />
-        <Text style={styles.hora} variant="titleSmall">
+        <Text numberOfLines={1} style={styles.hora} variant="titleSmall">
           {horaDe(servicio)}
         </Text>
         <View style={styles.filaTexto}>
@@ -438,6 +470,10 @@ const styles = StyleSheet.create({
   },
   segmentos: {
     marginHorizontal: 16,
+    marginTop: 8,
+  },
+  segmentosPeriodo: {
+    marginHorizontal: 16,
     marginVertical: 8,
   },
   contenido: {
@@ -493,7 +529,8 @@ const styles = StyleSheet.create({
     borderRadius: 5,
   },
   hora: {
-    width: 44,
+    fontVariant: ["tabular-nums"],
+    minWidth: 56,
   },
   filaTexto: {
     flex: 1,

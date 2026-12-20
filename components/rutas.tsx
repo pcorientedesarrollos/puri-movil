@@ -59,7 +59,7 @@ export function ParadaItem({
     >
       <View style={styles.paradaFila}>
         <NumeroParada numero={numero} parada={parada} />
-        <Text style={[styles.hora, { color: tono }]} variant="titleSmall">
+        <Text numberOfLines={1} style={[styles.hora, { color: tono }]} variant="titleSmall">
           {parada.hora ?? "--:--"}
         </Text>
         <View style={styles.paradaTexto}>
@@ -133,7 +133,8 @@ const styles = StyleSheet.create({
     minHeight: 48,
   },
   hora: {
-    width: 44,
+    fontVariant: ["tabular-nums"],
+    minWidth: 56,
   },
   paradaTexto: {
     flex: 1,

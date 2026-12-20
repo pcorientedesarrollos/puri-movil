@@ -2,13 +2,14 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { AxiosError } from "axios";
 import { router, Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useState } from "react";
-import { Linking, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import { Linking, Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import {
   ActivityIndicator,
   Button,
   Card,
   Chip,
   Divider,
+  IconButton,
   Surface,
   Text,
   useTheme,
@@ -16,10 +17,24 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { estadoDe } from "@/constants/estados";
-import { fechaLarga, tipoServicioTexto } from "@/services/rutas";
+import { tipoServicioTexto } from "@/services/rutas";
 import { Antiguedad, getOrden, OrdenServicio } from "@/services/servicios";
 
 type ApiErrorResponse = { message?: string };
+
+const NARANJA = "#e65100";
+const FONDO_AVISO = "#ffe8cc";
+const TEXTO_AVISO = "#5c2a00";
+
+const COLOR_TIPO: Record<string, string> = {
+  MANTENIMIENTO: "#0061a8",
+  INSTALACION: "#248a3d",
+  REPORTE_FALLA: "#c62828",
+};
+
+function colorTipo(tipo: string | null) {
+  return COLOR_TIPO[String(tipo ?? "").trim().toUpperCase()] ?? "#6a1b9a";
+}
 
 const MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 
@@ -33,9 +48,8 @@ function plural(n: number, uno: string, varios: string) {
   return `${n} ${n === 1 ? uno : varios}`;
 }
 
-/** "hace 1 año 3 meses · mar 2025" */
-function haceCuanto(antiguedad: Antiguedad | null) {
-  if (!antiguedad) return "sin registro";
+function antiguedadTexto(antiguedad: Antiguedad | null) {
+  if (!antiguedad) return { tiempo: "sin registro", fecha: null };
   const { meses, dias, fecha } = antiguedad;
   let tiempo: string;
   if (meses >= 12) {
@@ -47,9 +61,24 @@ function haceCuanto(antiguedad: Antiguedad | null) {
   } else {
     tiempo = plural(dias, "día", "días");
   }
-  if (!fecha) return `hace ${tiempo}`;
+  if (!fecha) return { tiempo, fecha: null };
   const [anio, mes] = fecha.split("-").map(Number);
-  return `hace ${tiempo} · ${MESES_CORTOS[mes - 1]} ${anio}`;
+  return { tiempo, fecha: `${MESES_CORTOS[mes - 1]}/${anio}` };
+}
+
+function textoInstalacion(antiguedad: Antiguedad | null) {
+  const { tiempo, fecha } = antiguedadTexto(antiguedad);
+  return `Instalación: ${tiempo}${fecha ? `  ·  Fecha: ${fecha}` : ""}`;
+}
+
+function fechaCorta(fecha: string) {
+  const [anio, mes, dia] = fecha.slice(0, 10).split("-");
+  return `${dia}/${MESES_CORTOS[Number(mes) - 1]}/${anio.slice(2)}`;
+}
+
+function capitalizar(texto: string) {
+  const minusculas = texto.trim().toLowerCase();
+  return minusculas.charAt(0).toUpperCase() + minusculas.slice(1);
 }
 
 function comoLlegar(direccion: string | null, lat: number | null, lng: number | null) {
@@ -69,6 +98,7 @@ export default function ServicioDetalleScreen() {
   const [recargando, setRecargando] = useState(false);
   /** Units (by position) showing every part, not just the Status global ones. */
   const [desplegados, setDesplegados] = useState<number[]>([]);
+  const [verObservaciones, setVerObservaciones] = useState(false);
 
   const cargar = useCallback(
     () =>
@@ -133,13 +163,6 @@ export default function ServicioDetalleScreen() {
     orden.contacto?.observacion ? { titulo: "Del contacto", texto: orden.contacto.observacion } : null,
   ].filter((aviso): aviso is { titulo: string; texto: string } => aviso !== null);
 
-  const cuando = [
-    tipoServicioTexto(orden.tipoServicio),
-    orden.fechaServicio ? fechaLarga(orden.fechaServicio) : null,
-    orden.hora ? orden.hora.slice(0, 5) : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
 
   return (
     <View style={[styles.pantalla, { backgroundColor: colors.background }]}>
@@ -157,44 +180,76 @@ export default function ServicioDetalleScreen() {
           >
             {estado.nombre}
           </Chip>
-          <Text variant="headlineSmall">{orden.cliente}</Text>
-          <Text style={{ color: colors.onSurfaceVariant }} variant="bodyLarge">
-            {cuando}
-          </Text>
-          <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
-            Contrato {orden.idContrato}
-            {orden.tipoContrato ? ` · ${orden.tipoContrato}` : ""}
-          </Text>
+          <Text variant="titleLarge">{orden.cliente}</Text>
+          <View style={styles.resumen}>
+            <View style={styles.resumenTexto}>
+              <Text variant="bodyLarge">
+                <Etiqueta>Contrato: </Etiqueta>
+                {orden.idContrato}
+                {orden.tipoContrato ? (
+                  <>
+                    <Etiqueta>{"  ·  "}Tipo: </Etiqueta>
+                    {capitalizar(orden.tipoContrato)}
+                  </>
+                ) : null}
+              </Text>
+              <Text variant="bodyLarge">
+                <Etiqueta>Servicio: </Etiqueta>
+                <Text style={{ color: colorTipo(orden.tipoServicio), fontWeight: "bold" }}>
+                  {tipoServicioTexto(orden.tipoServicio)}
+                </Text>
+              </Text>
+              <Text variant="bodyLarge">
+                <Etiqueta>Fecha: </Etiqueta>
+                {orden.fechaServicio ? fechaCorta(orden.fechaServicio) : "—"}
+                <Etiqueta>{"  ·  "}Hora: </Etiqueta>
+                {orden.hora ? orden.hora.slice(0, 5) : "—"}
+              </Text>
+            </View>
+            {puedeLlegar ? (
+              <IconButton
+                accessibilityLabel="Cómo llegar"
+                icon="map-marker"
+                mode="contained"
+                onPress={() => comoLlegar(orden.direccion, latitud, longitud)}
+                size={28}
+              />
+            ) : null}
+          </View>
         </View>
 
-        {puedeLlegar ? (
-          <View style={styles.accionesRapidas}>
-            <Button
-              contentStyle={styles.botonContenido}
-              icon="navigation-variant"
-              mode="contained-tonal"
-              onPress={() => comoLlegar(orden.direccion, latitud, longitud)}
-              style={styles.botonRapido}
-            >
-              Cómo llegar
-            </Button>
-          </View>
-        ) : null}
-
         {avisos.length > 0 ? (
-          <Card mode="contained" style={[styles.card, { backgroundColor: colors.tertiaryContainer }]}>
-            <Card.Content style={styles.avisos}>
-              {avisos.map((aviso) => (
-                <View key={aviso.titulo}>
-                  <Text style={{ color: colors.onTertiaryContainer }} variant="labelLarge">
-                    {aviso.titulo}
-                  </Text>
-                  <Text style={{ color: colors.onTertiaryContainer }} variant="bodyMedium">
-                    {aviso.texto}
-                  </Text>
-                </View>
-              ))}
-            </Card.Content>
+          <Card mode="contained" style={[styles.card, { backgroundColor: FONDO_AVISO }]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: verObservaciones }}
+              onPress={() => setVerObservaciones((actual) => !actual)}
+              style={styles.avisosEncabezado}
+            >
+              <MaterialCommunityIcons color={NARANJA} name="alert-outline" size={22} />
+              <Text style={[styles.avisosTitulo, { color: NARANJA }]} variant="titleMedium">
+                Observaciones ({avisos.length})
+              </Text>
+              <MaterialCommunityIcons
+                color={NARANJA}
+                name={verObservaciones ? "chevron-up" : "chevron-down"}
+                size={26}
+              />
+            </Pressable>
+            {verObservaciones ? (
+              <Card.Content style={styles.avisos}>
+                {avisos.map((aviso) => (
+                  <View key={aviso.titulo}>
+                    <Text style={{ color: NARANJA }} variant="labelLarge">
+                      {aviso.titulo}
+                    </Text>
+                    <Text style={{ color: TEXTO_AVISO }} variant="bodyMedium">
+                      {aviso.texto}
+                    </Text>
+                  </View>
+                ))}
+              </Card.Content>
+            ) : null}
           </Card>
         ) : null}
 
@@ -230,12 +285,26 @@ export default function ServicioDetalleScreen() {
           const resto = equipo.refacciones.filter((r) => r.visible === false);
           const desplegado = desplegados.includes(index);
           const mostradas = desplegado ? [...principales, ...resto] : principales;
+          const instalacion = antiguedadTexto(equipo.instalacion);
           return (
             <Card key={`${equipo.noSerie}-${index}`} mode="outlined" style={styles.card}>
               <Card.Content>
                 <Text variant="titleMedium">{equipo.nombreEquipo}</Text>
-                <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
-                  {equipo.noSerie ? `Serie ${equipo.noSerie} · ` : ""}Instalado {haceCuanto(equipo.instalacion)}
+                {equipo.noSerie ? (
+                  <Text variant="bodyMedium">
+                    <Etiqueta>Serie: </Etiqueta>
+                    {equipo.noSerie}
+                  </Text>
+                ) : null}
+                <Text variant="bodyMedium">
+                  <Etiqueta>Instalación: </Etiqueta>
+                  {instalacion.tiempo}
+                  {instalacion.fecha ? (
+                    <>
+                      <Etiqueta>{"  ·  "}Fecha: </Etiqueta>
+                      {instalacion.fecha}
+                    </>
+                  ) : null}
                 </Text>
               </Card.Content>
               {equipo.refacciones.length > 0 ? (
@@ -245,8 +314,8 @@ export default function ServicioDetalleScreen() {
                     <View key={j} style={styles.renglon}>
                       <View style={styles.renglonTexto}>
                         <Text variant="bodyLarge">{refaccion.pieza}</Text>
-                        <Text style={{ color: colors.error, fontWeight: "bold" }} variant="bodySmall">
-                          Último cambio {haceCuanto(refaccion.ultimoCambio)}
+                        <Text style={{ color: NARANJA, fontWeight: "bold" }} variant="bodySmall">
+                          {textoInstalacion(refaccion.ultimoCambio)}
                         </Text>
                       </View>
                       <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
@@ -341,6 +410,11 @@ export default function ServicioDetalleScreen() {
   );
 }
 
+function Etiqueta({ children }: { children: React.ReactNode }) {
+  const { colors } = useTheme();
+  return <Text style={{ color: colors.onSurfaceVariant }}>{children}</Text>;
+}
+
 function Dato({
   icono,
   titulo,
@@ -392,16 +466,18 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   estado: {
-    alignSelf: "flex-start",
+    alignSelf: "flex-end",
     marginBottom: 8,
   },
-  accionesRapidas: {
+  resumen: {
     flexDirection: "row",
+    alignItems: "center",
     gap: 8,
-    marginBottom: 16,
+    marginTop: 4,
   },
-  botonRapido: {
+  resumenTexto: {
     flex: 1,
+    gap: 2,
   },
   botonContenido: {
     height: 48,
@@ -411,6 +487,17 @@ const styles = StyleSheet.create({
   },
   avisos: {
     gap: 12,
+    paddingBottom: 16,
+  },
+  avisosEncabezado: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    minHeight: 52,
+    paddingHorizontal: 16,
+  },
+  avisosTitulo: {
+    flex: 1,
   },
   bloques: {
     gap: 16,

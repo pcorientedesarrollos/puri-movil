@@ -1,11 +1,10 @@
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
-import { RefreshControl, ScrollView, SectionList, StyleSheet, View } from "react-native";
+import { RefreshControl, SectionList, StyleSheet, View } from "react-native";
 import {
   ActivityIndicator,
   Avatar,
   Button,
-  Chip,
   Divider,
   Searchbar,
   Text,
@@ -74,7 +73,6 @@ export default function PerfilScreen() {
   const [error, setError] = useState<string | null>(null);
   const [recargando, setRecargando] = useState(false);
   const [busqueda, setBusqueda] = useState("");
-  const [clasificacion, setClasificacion] = useState<string | null>(null);
   const [saliendo, setSaliendo] = useState(false);
 
   const cargar = useCallback(
@@ -112,24 +110,38 @@ export default function PerfilScreen() {
 
   const todas = useMemo(() => agrupar(inventario ?? []), [inventario]);
 
+  const sinFiltro = busqueda.trim() === "";
+
   const secciones = useMemo(() => {
-    const texto = normalizar(busqueda.trim());
+    const palabras = normalizar(busqueda.trim()).split(/\s+/).filter(Boolean);
+    if (palabras.length === 0) return [];
     return todas
-      .filter((seccion) => clasificacion === null || seccion.titulo === clasificacion)
       .map((seccion) => ({
         ...seccion,
-        data: texto
-          ? seccion.data.filter((pieza) => normalizar(pieza.pieza).includes(texto))
-          : seccion.data,
+        data: seccion.data.filter((pieza) => {
+          const nombrePieza = normalizar(pieza.pieza);
+          return palabras.every((palabra) => nombrePieza.includes(palabra));
+        }),
       }))
       .filter((seccion) => seccion.data.length > 0);
-  }, [todas, busqueda, clasificacion]);
+  }, [todas, busqueda]);
 
   const totalPiezas = (inventario ?? []).filter((pieza) => pieza.cantidad > 0).length;
   const nombre = info?.nombreTecnico || info?.usuario || "";
 
   const encabezado = (
     <View>
+      <Button
+        compact
+        disabled={saliendo}
+        mode="outlined"
+        onPress={cerrarSesion}
+        style={styles.salir}
+        textColor={colors.error}
+      >
+        Cerrar sesión
+      </Button>
+
       <View style={styles.perfil}>
         <Avatar.Text label={iniciales(nombre)} size={56} />
         <View style={styles.perfilTexto}>
@@ -157,40 +169,7 @@ export default function PerfilScreen() {
         style={styles.buscador}
         value={busqueda}
       />
-
-      <ScrollView
-        contentContainerStyle={styles.chips}
-        horizontal
-        keyboardShouldPersistTaps="handled"
-        showsHorizontalScrollIndicator={false}
-      >
-        <Chip onPress={() => setClasificacion(null)} selected={clasificacion === null}>
-          Todas
-        </Chip>
-        {todas.map((seccion) => (
-          <Chip
-            key={seccion.titulo}
-            onPress={() => setClasificacion(seccion.titulo)}
-            selected={clasificacion === seccion.titulo}
-          >
-            {seccion.titulo === POR_REVISAR ? POR_REVISAR : capitalizar(seccion.titulo)}
-          </Chip>
-        ))}
-      </ScrollView>
     </View>
-  );
-
-  const pie = (
-    <Button
-      disabled={saliendo}
-      icon="logout"
-      mode="outlined"
-      onPress={cerrarSesion}
-      style={styles.salir}
-      textColor={colors.error}
-    >
-      Cerrar sesión
-    </Button>
   );
 
   if (inventario === null && !error) {
@@ -206,10 +185,14 @@ export default function PerfilScreen() {
       ItemSeparatorComponent={Divider}
       ListEmptyComponent={
         <Text style={[styles.vacio, { color: colors.onSurfaceVariant }]} variant="bodyLarge">
-          {error ?? (busqueda ? "Sin resultados" : "Tu inventario está vacío")}
+          {error ??
+            (inventario?.length === 0
+              ? "Tu inventario está vacío"
+              : sinFiltro
+                ? "Escribe para buscar una refacción"
+                : "Sin resultados")}
         </Text>
       }
-      ListFooterComponent={pie}
       ListHeaderComponent={encabezado}
       contentContainerStyle={styles.contenido}
       keyboardShouldPersistTaps="handled"
@@ -256,7 +239,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 16,
     paddingHorizontal: 16,
-    paddingTop: 16,
+    paddingTop: 8,
   },
   perfilTexto: { flex: 1 },
   nombre: { textTransform: "capitalize" },
@@ -267,8 +250,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 24,
   },
-  buscador: { marginHorizontal: 16, marginTop: 12 },
-  chips: { gap: 8, paddingHorizontal: 16, paddingVertical: 12 },
+  buscador: { marginHorizontal: 16, marginTop: 12, marginBottom: 12 },
   seccion: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -284,5 +266,5 @@ const styles = StyleSheet.create({
   },
   pieza: { flex: 1 },
   vacio: { textAlign: "center", paddingVertical: 32 },
-  salir: { marginHorizontal: 16, marginTop: 24 },
+  salir: { alignSelf: "flex-end", marginHorizontal: 16, marginTop: 8 },
 });
