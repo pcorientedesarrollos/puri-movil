@@ -28,6 +28,7 @@ export function Screen({
     <SafeAreaView style={styles.safeArea}>
       <ScrollView
         contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
         refreshControl={refreshControl}
         scrollEnabled={scrollEnabled}
       >

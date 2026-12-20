@@ -1,7 +1,7 @@
 import { router } from "expo-router";
 import { AxiosError } from "axios";
 import { useEffect, useState } from "react";
-import { KeyboardAvoidingView, Platform, StyleSheet, Text } from "react-native";
+import { Image, KeyboardAvoidingView, Platform, StyleSheet, Text } from "react-native";
 
 import { Button, Card, Screen, TextField, colors, spacing } from "@/design-system";
 import {
@@ -23,7 +23,7 @@ export default function LoginScreen() {
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
-  const [biometricLabel, setBiometricLabel] = useState("Entrar con biometria");
+  const [biometricLabel, setBiometricLabel] = useState("Entrar con biometría");
   const [isBiometricLoading, setIsBiometricLoading] = useState(false);
 
   useEffect(() => {
@@ -61,7 +61,7 @@ export default function LoginScreen() {
     const cleanUsuario = usuario.trim();
 
     if (!cleanUsuario || !password) {
-      setError("Ingresa usuario y contrasena.");
+      setError("Ingresa usuario y contraseña.");
       return;
     }
 
@@ -85,7 +85,7 @@ export default function LoginScreen() {
 
       setError(
         backendMessage ??
-          "No pudimos iniciar sesion. Revisa tus credenciales o la conexion."
+          "No pudimos iniciar sesión. Revisa tus credenciales o la conexión."
       );
     } finally {
       setIsSubmitting(false);
@@ -101,7 +101,7 @@ export default function LoginScreen() {
 
       if (!hasSession) {
         setBiometricAvailable(false);
-        setError("Inicia sesion con usuario y contrasena primero.");
+        setError("Inicia sesión con usuario y contraseña primero.");
         return;
       }
 
@@ -114,7 +114,7 @@ export default function LoginScreen() {
 
       router.replace("/rutas");
     } catch {
-      setError("No pudimos iniciar sesion con biometria.");
+      setError("No pudimos iniciar sesión con biometría.");
     } finally {
       setIsBiometricLoading(false);
     }
@@ -122,29 +122,28 @@ export default function LoginScreen() {
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
       keyboardVerticalOffset={Platform.OS === "ios" ? 80 : 0}
       style={styles.keyboard}
     >
       <Screen>
         <Card style={styles.card}>
-          <Text style={styles.kicker}>Acceso seguro</Text>
-          <Text style={styles.title}>Iniciar sesion</Text>
-          <Text style={styles.subtitle}>
-            Usa tus credenciales del ERP Purifreze para continuar.
-          </Text>
+          <Image
+            accessibilityLabel="Purifreze"
+            resizeMode="contain"
+            source={require("@/assets/images/PURIFREZE_LOGO_SERVICIOS.png")}
+            style={styles.logo}
+          />
 
           <TextField
             autoCapitalize="none"
             label="Usuario"
             onChangeText={setUsuario}
-            placeholder="Usuario ERP"
             value={usuario}
           />
           <TextField
-            label="Contrasena"
+            label="Contraseña"
             onChangeText={setPassword}
-            placeholder="Tu contrasena"
             secureTextEntry
             value={password}
           />
@@ -159,17 +158,13 @@ export default function LoginScreen() {
           {biometricAvailable ? (
             <Button
               disabled={isSubmitting || isBiometricLoading}
-              label={isBiometricLoading ? "Verificando..." : biometricLabel}
+              icon={biometricLabel.includes("Face ID") ? "face-recognition" : "fingerprint"}
+              accessibilityLabel={biometricLabel}
+              label={isBiometricLoading ? "Verificando..." : undefined}
               onPress={handleBiometricLogin}
               variant="secondary"
             />
           ) : null}
-          <Button
-            disabled={isSubmitting}
-            label="Volver"
-            onPress={() => router.back()}
-            variant="ghost"
-          />
         </Card>
       </Screen>
     </KeyboardAvoidingView>
@@ -185,22 +180,10 @@ const styles = StyleSheet.create({
     marginBottom: "auto",
     gap: spacing.lg,
   },
-  kicker: {
-    color: colors.primary,
-    fontSize: 13,
-    fontWeight: "900",
-    letterSpacing: 1,
-    textTransform: "uppercase",
-  },
-  title: {
-    color: colors.text,
-    fontSize: 32,
-    fontWeight: "900",
-  },
-  subtitle: {
-    color: colors.textMuted,
-    fontSize: 16,
-    lineHeight: 23,
+  logo: {
+    alignSelf: "center",
+    height: 180,
+    width: 180,
   },
   error: {
     color: colors.dangerText,

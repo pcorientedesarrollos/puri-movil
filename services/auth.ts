@@ -70,14 +70,14 @@ export async function getBiometricLabel() {
   if (types.includes(LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION)) {
     return 'Entrar con Face ID';
   }
-  return 'Entrar con biometria';
+  return 'Entrar con biometría';
 }
 
 export async function authenticateWithBiometrics() {
   const result = await LocalAuthentication.authenticateAsync({
     promptMessage: 'Entrar a Purifreze',
     cancelLabel: 'Cancelar',
-    fallbackLabel: 'Usar contrasena',
+    fallbackLabel: 'Usar contraseña',
     disableDeviceFallback: false,
   });
   return result.success;
