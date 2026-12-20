@@ -145,7 +145,7 @@ export default function PerfilScreen() {
       <View style={styles.perfil}>
         <Avatar.Text label={iniciales(nombre)} size={56} />
         <View style={styles.perfilTexto}>
-          <Text style={styles.nombre} variant="titleLarge">
+          <Text style={styles.nombre} variant="titleMedium">
             {nombre}
           </Text>
           {info?.usuario ? (
@@ -157,7 +157,7 @@ export default function PerfilScreen() {
       </View>
 
       <View style={styles.tituloInventario}>
-        <Text variant="titleMedium">Mi inventario</Text>
+        <Text variant="titleMedium">Inventario General</Text>
         <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
           {totalPiezas} refacciones
         </Text>
@@ -184,14 +184,11 @@ export default function PerfilScreen() {
     <SectionList
       ItemSeparatorComponent={Divider}
       ListEmptyComponent={
-        <Text style={[styles.vacio, { color: colors.onSurfaceVariant }]} variant="bodyLarge">
-          {error ??
-            (inventario?.length === 0
-              ? "Tu inventario está vacío"
-              : sinFiltro
-                ? "Escribe para buscar una refacción"
-                : "Sin resultados")}
-        </Text>
+        error || inventario?.length === 0 || !sinFiltro ? (
+          <Text style={[styles.vacio, { color: colors.onSurfaceVariant }]} variant="bodyLarge">
+            {error ?? (inventario?.length === 0 ? "Tu inventario está vacío" : "Sin resultados")}
+          </Text>
+        ) : undefined
       }
       ListHeaderComponent={encabezado}
       contentContainerStyle={styles.contenido}
@@ -266,5 +263,5 @@ const styles = StyleSheet.create({
   },
   pieza: { flex: 1 },
   vacio: { textAlign: "center", paddingVertical: 32 },
-  salir: { alignSelf: "flex-end", marginHorizontal: 16, marginTop: 8 },
+  salir: { alignSelf: "flex-end", marginHorizontal: 16, marginTop: 24, marginBottom: 8 },
 });

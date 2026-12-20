@@ -7,6 +7,7 @@ import { estadoDe } from "@/constants/estados";
 import {
   enlaceGoogleMaps,
   estaRealizada,
+  hoyKey,
   ParadaRuta,
   RutaTecnico,
   tieneCoordenadas,
@@ -89,17 +90,19 @@ export function ParadaItem({
 export function IniciarRutaButton({ ruta, style }: { ruta: RutaTecnico; style?: object }) {
   const { colors } = useTheme();
   const { url, fueraDelEnlace } = enlaceGoogleMaps(ruta);
+  const esHoy = ruta.fecha.slice(0, 10) === hoyKey();
+  const texto = !url ? "Sin ubicaciones" : esHoy ? "Iniciar ruta" : "Disponible el día de la ruta";
 
   return (
     <View style={style}>
       <Button
         contentStyle={styles.botonContenido}
-        disabled={!url}
+        disabled={!url || !esHoy}
         icon="navigation-variant"
         mode="contained"
-        onPress={() => url && Linking.openURL(url)}
+        onPress={() => url && esHoy && Linking.openURL(url)}
       >
-        {url ? "Iniciar ruta" : "Sin ubicaciones"}
+        {texto}
       </Button>
       {fueraDelEnlace > 0 ? (
         <Text style={[styles.aviso, { color: colors.onSurfaceVariant }]} variant="bodySmall">
