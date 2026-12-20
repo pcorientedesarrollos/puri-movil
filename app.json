@@ -46,7 +46,15 @@
         }
       ],
       "expo-secure-store",
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      [
+        "expo-location",
+        {
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true,
+          "locationAlwaysAndWhenInUsePermission": "Purifreze registra tu llegada y salida de los clientes de los días que tienes servicios."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

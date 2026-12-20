@@ -4,6 +4,8 @@ import { PaperProvider } from "react-native-paper";
 
 import { AvisoActualizacion } from "@/components/aviso-actualizacion";
 import { theme } from "@/constants/theme";
+// Android may wake the app only to deliver location points: the task must exist before any screen.
+import "@/services/seguimiento";
 
 export default function RootLayout() {
   return (

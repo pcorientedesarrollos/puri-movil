@@ -4,6 +4,7 @@ import { BottomNavigation } from "react-native-paper";
 
 import { AvisoBorrador } from "@/components/aviso-borrador";
 import { EnviosPendientes } from "@/components/envios-pendientes";
+import { SeguimientoVisitas } from "@/components/seguimiento-visitas";
 import { theme } from "@/constants/theme";
 
 type IconName = keyof typeof MaterialCommunityIcons.glyphMap;
@@ -57,6 +58,7 @@ export default function AppLayout() {
       </Tabs>
       <AvisoBorrador />
       <EnviosPendientes />
+      <SeguimientoVisitas />
     </>
   );
 }

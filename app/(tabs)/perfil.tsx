@@ -13,6 +13,7 @@ import {
 
 import { normalizar } from "@/components/reporte";
 import { getSesionInfo, logout, SesionInfo } from "@/services/auth";
+import { detenerSeguimiento } from "@/services/seguimiento";
 import { getMiInventario, PiezaInventario } from "@/services/inventario";
 
 const ABREVIATURAS: Record<string, string> = {
@@ -103,7 +104,10 @@ export default function PerfilScreen() {
   function cerrarSesion() {
     if (saliendo) return;
     setSaliendo(true);
-    logout()
+    // Stops before the token is gone, so the last points still reach the server.
+    detenerSeguimiento()
+      .catch(() => undefined)
+      .then(() => logout())
       .catch(() => undefined)
       .finally(() => router.replace("/login"));
   }
