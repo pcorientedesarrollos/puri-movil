@@ -1,6 +1,8 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import { File, Paths } from 'expo-file-system';
+import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
+import { limpiarSesionLocal } from './sesion-local';
 
 const api = axios.create({
   baseURL: process.env.EXPO_PUBLIC_API_URL,
@@ -49,6 +51,9 @@ api.interceptors.response.use(
       } catch {
         // Fall through to the original error.
       }
+    }
+    if (err instanceof AxiosError && err.response?.status === 401 && err.response.data?.code === 'SESION_CERRADA') {
+      limpiarSesionLocal().finally(() => router.replace('/login'));
     }
     return Promise.reject(err);
   },

@@ -1,24 +1,41 @@
 import * as SecureStore from 'expo-secure-store';
 import * as LocalAuthentication from 'expo-local-authentication';
+import * as Application from 'expo-application';
+import { Platform } from 'react-native';
 import api from './api';
-
-const TOKEN_KEY = 'token';
-const TECNICO_ID_KEY = 'tecnicoId';
-const USUARIO_KEY = 'usuario';
-const NOMBRE_TECNICO_KEY = 'nombreTecnico';
-const KEYS = [TOKEN_KEY, TECNICO_ID_KEY, USUARIO_KEY, NOMBRE_TECNICO_KEY];
+import {
+  limpiarSesionLocal,
+  NOMBRE_TECNICO_KEY,
+  SID_KEY,
+  TECNICO_ID_KEY,
+  TOKEN_KEY,
+  USUARIO_KEY,
+} from './sesion-local';
 
 type LoginResponse = {
   idUsuario: number;
   usuario: string;
   idTecnico: number;
   nombreTecnico: string;
+  sid: string;
   token: string;
 };
 
+// Same value after reinstalling the app, so the server can tell "this phone again" from another phone.
+async function getIdDispositivo() {
+  try {
+    if (Platform.OS === 'android') return Application.getAndroidId();
+    return await Application.getIosIdForVendorAsync();
+  } catch {
+    return null;
+  }
+}
+
 export async function login(usuario: string, password: string) {
-  const { data } = await api.post<LoginResponse>('/login/tecnico', { usuario, password });
+  const idDispositivo = await getIdDispositivo();
+  const { data } = await api.post<LoginResponse>('/login/tecnico', { usuario, password, idDispositivo });
   await SecureStore.setItemAsync(TOKEN_KEY, data.token);
+  await SecureStore.setItemAsync(SID_KEY, data.sid);
   await SecureStore.setItemAsync(TECNICO_ID_KEY, String(data.idTecnico));
   await SecureStore.setItemAsync(USUARIO_KEY, data.usuario);
   await SecureStore.setItemAsync(NOMBRE_TECNICO_KEY, data.nombreTecnico ?? '');
@@ -26,7 +43,9 @@ export async function login(usuario: string, password: string) {
 }
 
 export async function logout() {
-  await Promise.all(KEYS.map((key) => SecureStore.deleteItemAsync(key)));
+  // Frees the session on the server; without signal the office can release it.
+  await api.post('/login/tecnico/logout', null, { timeout: 8000 }).catch(() => undefined);
+  await limpiarSesionLocal();
 }
 
 export async function getTecnicoId() {
@@ -34,11 +53,13 @@ export async function getTecnicoId() {
 }
 
 export async function hasStoredSession() {
-  const [token, tecnicoId] = await Promise.all([
+  const [token, sid, tecnicoId] = await Promise.all([
     SecureStore.getItemAsync(TOKEN_KEY),
+    SecureStore.getItemAsync(SID_KEY),
     SecureStore.getItemAsync(TECNICO_ID_KEY),
   ]);
-  return Boolean(token && tecnicoId);
+  // A token saved before sessions existed has no sid and the server no longer tracks it.
+  return Boolean(token && sid && tecnicoId);
 }
 
 export type SesionInfo = {
