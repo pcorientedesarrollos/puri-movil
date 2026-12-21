@@ -18,16 +18,26 @@ export type ServicioResumen = {
   idRuta: number | null;
   nombreRuta: string | null;
   ordenRuta: number | null;
+  /** Why its last visit was not done or not finished; missing on servers that predate it. */
+  motivoReprogramacion?: string | null;
 };
 
 /** Statuses a technician sees: confirmed work and what they already closed. */
 const ESTADOS_DEL_TECNICO = ['CONFIRMADO', 'REALIZADO'];
 
+/**
+ * Plus what was rescheduled, while the office confirms it, so the technician sees it on its new day.
+ * Other por confirmar services are calendar drafts nobody agreed to yet.
+ */
+function loVeElTecnico(s: ServicioResumen) {
+  return ESTADOS_DEL_TECNICO.includes(s.status) || (s.status === 'POR_CONFIRMAR' && Boolean(s.motivoReprogramacion));
+}
+
 export async function getServiciosDelMes(idTecnico: string, anio: number, mes: number) {
   const { data } = await api.get<Envelope<ServicioResumen[]>>('/rutas/visitas', {
     params: { idTecnico, anio, mes, estado: 'TODOS' },
   });
-  return data.data.filter((s) => ESTADOS_DEL_TECNICO.includes(s.status));
+  return data.data.filter(loVeElTecnico);
 }
 
 export type Antiguedad = { fecha: string | null; dias: number; meses: number };
@@ -80,7 +90,7 @@ export type CapturaServicio = {
   status: string;
   fechaServicio: string | null;
   cliente: string;
-  /** Why it can't be closed from the app; null = it can. */
+  /** Why it can't be reported from the app; null = it can (a REALIZADO one, to correct it). */
   bloqueo: string | null;
   proximaFecha: string;
   equipos: {
@@ -104,6 +114,9 @@ export type CapturaServicio = {
   catalogo: { idRefaccion: number; refaccion: string }[];
   observacionesAntes: string;
   observaciones: string;
+  /** What the report already holds; a REALIZADO service is corrected from here. */
+  renglones: Renglon[];
+  insumos: { idRefaccion: number; cantidad: number }[];
 };
 
 export async function getCaptura(id: number | string) {
@@ -132,12 +145,30 @@ export type FinalizarPayload = {
   insumos: { idRefaccion: number; cantidad: number }[];
   observacionesAntes: string;
   observaciones: string;
-  proximo: { fecha: string; hora: string };
-  firma: { nombre: string; imagen: string };
+  /** Closing an open service; a correction of a REALIZADO one sends neither. */
+  proximo?: { fecha: string; hora: string };
+  firma?: { nombre: string; imagen: string };
 };
 
 export async function finalizarServicio(id: number | string, payload: FinalizarPayload) {
   // With weak signal a request can hang forever; giving up lets the report wait for a better moment.
   const { data } = await api.post(`/rutas/servicios/${id}/finalizar`, payload, { timeout: 60_000 });
   return data;
+}
+
+/** The visit could not be done or finished: the same service goes to `fechaServicio` (AAAA-MM-DD) for the office to confirm. */
+export async function reprogramarServicio(
+  id: number | string,
+  datos: {
+    fechaServicio: string;
+    motivo: string;
+    /** What was done on a visit that did not finish; it stays on the service for the next visit. */
+    avance?: Pick<FinalizarPayload, "renglones" | "insumos" | "observaciones">;
+  },
+) {
+  const { data } = await api.put<Envelope<{ fechaServicio: string; status: string }>>(
+    `/rutas/servicios/${id}/reprogramar`,
+    datos,
+  );
+  return data.data;
 }

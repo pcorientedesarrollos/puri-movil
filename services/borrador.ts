@@ -8,16 +8,39 @@ function archivo(idServicio: string) {
   return new File(Paths.document, `${PREFIJO}${idServicio}.json`);
 }
 
-/** Id of a service with an unfinished report on this phone, if any. */
-export function servicioConBorrador(): string | null {
+/** Saved with the draft so the app can say which service it belongs to without asking the server. */
+export type ResumenBorrador = { cliente: string; tipoServicio: string; fechaServicio: string | null };
+
+export type ServicioConBorrador = { idServicio: string; resumen: ResumenBorrador | null };
+
+function resumenDe(f: File): ResumenBorrador | null {
   try {
-    const nombre = new Directory(Paths.document)
-      .list()
-      .map((f) => f.name)
-      .find((n) => n.startsWith(PREFIJO) && n.endsWith(".json"));
-    return nombre ? nombre.slice(PREFIJO.length, -".json".length) : null;
+    const r = JSON.parse(f.textSync())?.resumen;
+    return r && typeof r.cliente === "string" && typeof r.tipoServicio === "string"
+      ? { cliente: r.cliente, tipoServicio: r.tipoServicio, fechaServicio: r.fechaServicio ?? null }
+      : null;
   } catch {
     return null;
+  }
+}
+
+/** Services with an unfinished report on this phone; drafts from older versions carry no summary. */
+export function serviciosConBorrador(): ServicioConBorrador[] {
+  try {
+    return new Directory(Paths.document)
+      .list()
+      .filter((f): f is File => f instanceof File && f.name.startsWith(PREFIJO) && f.name.endsWith(".json"))
+      .map((f) => ({ idServicio: f.name.slice(PREFIJO.length, -".json".length), resumen: resumenDe(f) }));
+  } catch {
+    return [];
+  }
+}
+
+export function tieneBorrador(idServicio: string): boolean {
+  try {
+    return archivo(idServicio).exists;
+  } catch {
+    return false;
   }
 }
 

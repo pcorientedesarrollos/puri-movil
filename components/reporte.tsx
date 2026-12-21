@@ -273,7 +273,8 @@ const styles = StyleSheet.create({
   },
   firma: {
     flex: 1,
-    minHeight: 220,
+    // Low enough for the name field to stay above the keyboard; the pad grows back when it closes.
+    minHeight: 120,
     borderWidth: 1,
     borderRadius: 12,
     overflow: "hidden",

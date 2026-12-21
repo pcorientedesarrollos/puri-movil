@@ -1,8 +1,10 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import { AxiosError } from "axios";
 import { router, Stack, useLocalSearchParams, usePreventRemove } from "expo-router";
-import { ReactNode, useEffect, useEffectEvent, useMemo, useState } from "react";
+import { ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Image, ScrollView, StyleSheet, View } from "react-native";
+import Animated, { useAnimatedKeyboard, useAnimatedStyle } from "react-native-reanimated";
 import {
   ActivityIndicator,
   Button,
@@ -25,8 +27,15 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Buscador, FirmaPad, Stepper } from "@/components/reporte";
 import { borrarBorrador, guardarBorrador, leerBorrador } from "@/services/borrador";
 import { alCambiarEnvios, encolarEnvio, esFaltaDeConexion, leerEnvio, quitarEnvio } from "@/services/envios";
-import { fechaLarga } from "@/services/rutas";
-import { CapturaServicio, FinalizarPayload, finalizarServicio, getCaptura } from "@/services/servicios";
+import { fechaKey, fechaLarga, fechaLargaConAnio } from "@/services/rutas";
+import { sincronizarSeguimiento } from "@/services/seguimiento";
+import {
+  CapturaServicio,
+  FinalizarPayload,
+  finalizarServicio,
+  getCaptura,
+  reprogramarServicio,
+} from "@/services/servicios";
 
 const PASOS = [
   "Refacciones",
@@ -44,6 +53,34 @@ const ICONOS_PASO = [
   "draw",
   "check-decagram-outline",
 ] as const;
+/** Correcting a REALIZADO report: no next service, no signature, nothing installed or removed. */
+const PASOS_EDICION = ["Refacciones", "Insumos", "Observaciones", "Resumen"];
+/** What was done stays on the service for the next visit; the same service moves to another day. */
+const PASOS_INCOMPLETO = ["Refacciones", "Insumos", "Motivo y nuevo día", "Resumen"];
+const PASOS_NO_REALIZADO = ["No se realizó"];
+
+/** How the visit ended; it decides which report follows. */
+type Resultado = "realizado" | "incompleto" | "no-realizado";
+const RESULTADOS: { clave: Resultado; nombre: string; detalle: string; icono: string }[] = [
+  {
+    clave: "realizado",
+    nombre: "Se realizó",
+    detalle: "Reporte completo y firma del cliente.",
+    icono: "check-circle-outline",
+  },
+  {
+    clave: "incompleto",
+    nombre: "No se terminó",
+    detalle: "Registra lo que hiciste y reprograma el resto.",
+    icono: "progress-clock",
+  },
+  {
+    clave: "no-realizado",
+    nombre: "No se realizó",
+    detalle: "Escribe el motivo y reprograma el servicio.",
+    icono: "calendar-remove-outline",
+  },
+];
 const PASO_FIRMA = 4;
 const PASO_CONFIRMAR = 5;
 // The contract sets the date of the next visit; the office adjusts the time when it schedules it.
@@ -92,6 +129,8 @@ type Insumo = { idRefaccion: number; nombre: string; cantidad: number };
 
 /** What the technician has filled in so far; it is kept on the phone as a draft. */
 type Reporte = {
+  /** null until the technician says how the visit ended; a correction has none. */
+  resultado: Resultado | null;
   paso: number;
   instalados: number[];
   trabajos: Trabajo[];
@@ -100,20 +139,74 @@ type Reporte = {
   observaciones: string;
   nombreFirma: string;
   firma: string | null;
+  /** Why it was not done or not finished, and the day it moves to. */
+  motivo: string;
+  nuevaFecha: string | null;
 };
 
+function nombreEquipo(e: { nombreEquipo: string; noSerie: string }) {
+  return `${e.nombreEquipo}${e.noSerie ? ` · Serie ${e.noSerie}` : ""}`;
+}
+
+/**
+ * Starts from what the service already holds: the work of an unfinished visit (or captured in
+ * the office) for an open service, the report itself for a REALIZADO one.
+ */
 function reporteNuevo(data: CapturaServicio): Reporte {
+  const edicion = data.status === "REALIZADO";
   // The office usually links the units when scheduling; without that, offer every free one.
   const libres = data.equipos.filter((e) => !e.instalado || e.enServicio);
   const ligados = libres.filter((e) => e.enServicio);
+  const variosEquipos = data.equipos.length > 1;
+  const trabajos = (data.renglones ?? []).flatMap((r): Trabajo[] => {
+    const equipo = data.equipos.find((e) => e.idEquipoSerie === r.idEquipoSerie);
+    const pieza = equipo?.refacciones.find((x) => x.idEquipoDetalleSerie === r.idEquipoDetalleSerie);
+    if (!equipo || !pieza) return [];
+    return [
+      {
+        idEquipoDetalleSerie: r.idEquipoDetalleSerie,
+        idEquipoSerie: r.idEquipoSerie,
+        idRefaccion: r.idRefaccion,
+        nombre: pieza.refaccion,
+        equipo: variosEquipos ? nombreEquipo(equipo) : null,
+        enEquipo: pieza.cantidadEquipo,
+        cambio: r.cambio,
+        limpieza: r.limpieza,
+        verificacion: r.verificacion,
+        retirar: false,
+        cantidad: r.cantidad ?? 1,
+      },
+    ];
+  });
+  const insumos = (data.insumos ?? []).map((i) => ({
+    idRefaccion: i.idRefaccion,
+    nombre: data.catalogo?.find((c) => c.idRefaccion === i.idRefaccion)?.refaccion ?? `Refacción ${i.idRefaccion}`,
+    cantidad: i.cantidad,
+  }));
   return {
+    resultado: null,
     paso: 0,
-    instalados: (ligados.length ? ligados : libres).map((e) => e.idEquipoSerie),
-    trabajos: [],
+    instalados: edicion ? [] : (ligados.length ? ligados : libres).map((e) => e.idEquipoSerie),
+    trabajos,
     nuevas: [],
-    insumos: [],
+    insumos,
     observaciones: data.observaciones ?? "",
     nombreFirma: "",
+    firma: null,
+    motivo: "",
+    nuevaFecha: null,
+  };
+}
+
+/** A refused correction, back for another try: only what a correction can send survives. */
+function correccionDelBorrador(data: CapturaServicio, borrador: Partial<Reporte>): Reporte {
+  const r = reporteDelBorrador(data, borrador);
+  return {
+    ...r,
+    paso: Math.min(r.paso, PASOS_EDICION.length - 1),
+    instalados: [],
+    trabajos: r.trabajos.filter((t) => !t.retirar),
+    nuevas: [],
     firma: null,
   };
 }
@@ -121,6 +214,14 @@ function reporteNuevo(data: CapturaServicio): Reporte {
 /** Keeps only what still matches the service, e.g. drops a part the office removed meanwhile. */
 function reporteDelBorrador(data: CapturaServicio, borrador: Partial<Reporte>): Reporte {
   const b = { ...reporteNuevo(data), ...borrador };
+  // Drafts from before the three outcomes were always a full report.
+  const resultado = !("resultado" in borrador)
+    ? "realizado"
+    : RESULTADOS.some((r) => r.clave === borrador.resultado)
+      ? (borrador.resultado as Resultado)
+      : null;
+  const ultimoPaso =
+    resultado === "realizado" ? PASO_FIRMA : resultado === "incompleto" ? PASOS_INCOMPLETO.length - 1 : 0;
   const lista = <T,>(valor: T[]) => (Array.isArray(valor) ? valor : []);
   const equipos = new Set(data.equipos.map((e) => e.idEquipoSerie));
   const piezas = new Set(data.equipos.flatMap((e) => e.refacciones.map((r) => r.idEquipoDetalleSerie)));
@@ -129,8 +230,11 @@ function reporteDelBorrador(data: CapturaServicio, borrador: Partial<Reporte>): 
   const conFirma = b.paso === PASO_CONFIRMAR && typeof b.firma === "string";
   return {
     ...b,
-    paso: conFirma ? PASO_CONFIRMAR : Math.min(Math.max(Number(b.paso) || 0, 0), PASO_FIRMA),
-    firma: conFirma ? b.firma : null,
+    resultado,
+    paso: conFirma && resultado === "realizado" ? PASO_CONFIRMAR : Math.min(Math.max(Number(b.paso) || 0, 0), ultimoPaso),
+    firma: conFirma && resultado === "realizado" ? b.firma : null,
+    motivo: typeof b.motivo === "string" ? b.motivo : "",
+    nuevaFecha: typeof b.nuevaFecha === "string" ? b.nuevaFecha : null,
     instalados: lista(b.instalados).filter((id) => equipos.has(id)),
     trabajos: lista(b.trabajos).filter((t) => piezas.has(t.idEquipoDetalleSerie)),
     nuevas: lista(b.nuevas).filter((n) => equipos.has(n.idEquipoSerie) && catalogo.has(n.idRefaccion)),
@@ -138,15 +242,35 @@ function reporteDelBorrador(data: CapturaServicio, borrador: Partial<Reporte>): 
   };
 }
 
-type Terminado = { estado: "enviado" | "en-espera"; cliente: string; proximaFecha: string };
+type Terminado = {
+  estado: "enviado" | "en-espera";
+  cliente: string;
+  /** null when the report corrected a REALIZADO service or rescheduled it. */
+  proximaFecha: string | null;
+  /** The day the service moved to, when it was not done or not finished. */
+  reprogramadoPara?: string;
+};
 
 export default function ReporteScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  // Edge-to-edge Android does not resize the window for the keyboard, so the screen ends where the keyboard starts.
+  // The bottom bar already pads the navigation bar, which the keyboard covers too.
+  const teclado = useAnimatedKeyboard();
+  const sobreElTeclado = useAnimatedStyle(() => ({
+    paddingBottom: Math.max(teclado.height.value - insets.bottom, 0),
+  }));
 
   const [captura, setCaptura] = useState<CapturaServicio | null>(null);
   const [errorCarga, setErrorCarga] = useState<string | null>(null);
+  const [resultado, setResultado] = useState<Resultado | null>(null);
+  /** Back from the first step shows the outcomes again, but the chosen one stays in the draft. */
+  const [eligiendo, setEligiendo] = useState(false);
+  // Leaving with Back walks every step down, so the draft keeps the furthest one reached instead.
+  const pasoAlcanzado = useRef(0);
+  /** The save still waiting on the debounce; leaving the screen writes it at once. */
+  const guardadoPendiente = useRef<(() => void) | null>(null);
   const [paso, setPaso] = useState(0);
   const [instalados, setInstalados] = useState<number[]>([]);
   const [trabajos, setTrabajos] = useState<Trabajo[]>([]);
@@ -159,15 +283,19 @@ export default function ReporteScreen() {
   const [observaciones, setObservaciones] = useState("");
   const [nombreFirma, setNombreFirma] = useState("");
   const [firma, setFirma] = useState<string | null>(null);
+  const [motivo, setMotivo] = useState("");
+  const [nuevaFecha, setNuevaFecha] = useState<string | null>(null);
   const [buscador, setBuscador] = useState<"refaccion" | "nueva" | "insumo" | null>(null);
   const [parteElegida, setParteElegida] = useState<number | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
+  /** Moving the service to another day is asked once more before it is sent. */
+  const [confirmarReprogramacion, setConfirmarReprogramacion] = useState(false);
   /** The report left this screen: sent, or kept on the phone until there is signal. */
   const [terminado, setTerminado] = useState<Terminado | null>(() => {
     const envio = leerEnvio(id);
     return envio && envio.rechazo === null
-      ? { estado: "en-espera", cliente: envio.cliente, proximaFecha: envio.payload.proximo.fecha }
+      ? { estado: "en-espera", cliente: envio.cliente, proximaFecha: envio.payload.proximo?.fecha ?? null }
       : null;
   });
   /** The draft was read: from here on every change is saved. */
@@ -183,7 +311,9 @@ export default function ReporteScreen() {
   }, [opcionesCatalogo, insumos]);
 
   function aplicar(r: Reporte) {
+    setResultado(r.resultado);
     setPaso(r.paso);
+    pasoAlcanzado.current = r.paso;
     setInstalados(r.instalados);
     setTrabajos(r.trabajos);
     setNuevas(r.nuevas);
@@ -191,6 +321,8 @@ export default function ReporteScreen() {
     setObservaciones(r.observaciones);
     setNombreFirma(r.nombreFirma);
     setFirma(r.firma);
+    setMotivo(r.motivo);
+    setNuevaFecha(r.nuevaFecha);
   }
   const aplicarAlCargar = useEffectEvent(aplicar);
 
@@ -206,9 +338,25 @@ export default function ReporteScreen() {
           quitarEnvio(id);
           return;
         }
+        // A correction starts from what the server holds and keeps no draft. Of a refused
+        // report only a correction comes back; one that closed the service no longer applies.
+        if (data.status === "REALIZADO") {
+          const rechazado = leerEnvio(id);
+          borrarBorrador(id);
+          if (rechazado) quitarEnvio(id);
+          const correccion = rechazado && !rechazado.payload.proximo ? rechazado : null;
+          if (correccion) setAviso(correccion.rechazo);
+          aplicarAlCargar(
+            correccion ? correccionDelBorrador(data, correccion.reporte as Partial<Reporte>) : reporteNuevo(data),
+          );
+          return;
+        }
         // A report the server refused comes back here to be corrected, with its reason in sight.
         const rechazado = leerEnvio(id);
-        const guardado = rechazado ? (rechazado.reporte as Partial<Reporte>) : borrador;
+        // Only a full report waits for signal; rescheduling needs it at the moment.
+        const guardado = rechazado
+          ? ({ resultado: "realizado", ...(rechazado.reporte as Partial<Reporte>) } as Partial<Reporte>)
+          : borrador;
         if (rechazado) {
           quitarEnvio(id);
           setAviso(rechazado.rechazo);
@@ -232,9 +380,14 @@ export default function ReporteScreen() {
 
   // Saved shortly after each change, so closing the app loses at most the last keystrokes.
   useEffect(() => {
-    if (!captura || !borradorListo || terminado) return;
+    if (!captura || !borradorListo || terminado) {
+      guardadoPendiente.current = null;
+      return;
+    }
+    pasoAlcanzado.current = Math.max(pasoAlcanzado.current, paso);
     const actual: Reporte = {
-      paso,
+      resultado,
+      paso: pasoAlcanzado.current,
       instalados,
       trabajos,
       nuevas,
@@ -242,18 +395,30 @@ export default function ReporteScreen() {
       observaciones,
       nombreFirma,
       firma,
+      motivo,
+      nuevaFecha,
     };
-    const espera = setTimeout(() => {
+    const guardar = () => {
+      guardadoPendiente.current = null;
       // An untouched report is no draft.
-      if (JSON.stringify(actual) === JSON.stringify(reporteNuevo(captura))) borrarBorrador(id);
-      else guardarBorrador(id, actual);
-    }, 400);
+      const sinCaptura = JSON.stringify({ ...actual, resultado: null, paso: 0 }) === JSON.stringify(reporteNuevo(captura));
+      if (sinCaptura && (resultado === null || eligiendo)) borrarBorrador(id);
+      else
+        guardarBorrador(id, {
+          ...actual,
+          resumen: { cliente: captura.cliente, tipoServicio: captura.tipoServicio, fechaServicio: captura.fechaServicio },
+        });
+    };
+    guardadoPendiente.current = guardar;
+    const espera = setTimeout(guardar, 400);
     return () => clearTimeout(espera);
   }, [
     id,
     captura,
     borradorListo,
     terminado,
+    resultado,
+    eligiendo,
     paso,
     instalados,
     trabajos,
@@ -262,24 +427,47 @@ export default function ReporteScreen() {
     observaciones,
     nombreFirma,
     firma,
+    motivo,
+    nuevaFecha,
   ]);
+
+  // Leaving right after a change (Back twice in a row) must not drop it.
+  useEffect(() => () => guardadoPendiente.current?.(), []);
+
+  const edicion = captura?.status === "REALIZADO";
 
   function retroceder() {
     setAviso(null);
+    // The first step goes back to choosing how the visit ended.
+    if (paso === 0) {
+      setEligiendo(true);
+      return;
+    }
     // The signature pad remounts blank, so the stored signature must go with it.
     if (paso === PASO_CONFIRMAR) setFirma(null);
     setPaso(paso - 1);
   }
 
   // Back (header or phone button) goes to the previous step instead of leaving the report.
-  const liberarSalida = usePreventRemove(paso > 0, retroceder);
+  const liberarSalida = usePreventRemove(paso > 0 || (!edicion && resultado !== null && !eligiendo), retroceder);
 
   if (terminado) {
     const enEspera = terminado.estado === "en-espera";
+    const reprogramado = terminado.reprogramadoPara ?? null;
+    const corregido = terminado.proximaFecha === null && !reprogramado;
     return (
       <View style={[styles.pantalla, { backgroundColor: colors.background }]}>
         <Stack.Screen
-          options={{ title: enEspera ? "Reporte guardado" : "Reporte enviado", headerBackVisible: false }}
+          options={{
+            title: enEspera
+              ? "Reporte guardado"
+              : reprogramado
+                ? "Servicio reprogramado"
+                : corregido
+                  ? "Reporte corregido"
+                  : "Reporte enviado",
+            headerBackVisible: false,
+          }}
         />
         <ScrollView contentContainerStyle={styles.exito}>
           <View style={[styles.exitoIcono, { backgroundColor: enEspera ? "#FFF0D6" : "#e6f5ea" }]}>
@@ -290,7 +478,13 @@ export default function ReporteScreen() {
             />
           </View>
           <Text style={styles.exitoTitulo} variant="headlineSmall">
-            {enEspera ? "Pendiente de envío" : "Servicio realizado"}
+            {enEspera
+              ? "Pendiente de envío"
+              : reprogramado
+                ? "Servicio reprogramado"
+                : corregido
+                  ? "Cambios guardados"
+                  : "Servicio realizado"}
           </Text>
           <Text style={[styles.exitoTexto, { color: colors.onSurfaceVariant }]} variant="bodyLarge">
             {terminado.cliente}
@@ -301,14 +495,26 @@ export default function ReporteScreen() {
             </Text>
           ) : null}
 
-          <Card mode="outlined" style={styles.exitoCard}>
-            <View style={styles.cardContenido}>
-              <Text style={{ color: colors.onSurfaceVariant }} variant="labelLarge">
-                Próximo servicio
-              </Text>
-              <Text variant="bodyLarge">{fechaLarga(terminado.proximaFecha)}</Text>
-            </View>
-          </Card>
+          {reprogramado ? (
+            <Card mode="outlined" style={styles.exitoCard}>
+              <View style={styles.cardContenido}>
+                <Text style={{ color: colors.onSurfaceVariant }} variant="labelLarge">
+                  Nuevo día
+                </Text>
+                <Text variant="bodyLarge">{fechaLarga(reprogramado)}</Text>
+              </View>
+            </Card>
+          ) : null}
+          {terminado.proximaFecha ? (
+            <Card mode="outlined" style={styles.exitoCard}>
+              <View style={styles.cardContenido}>
+                <Text style={{ color: colors.onSurfaceVariant }} variant="labelLarge">
+                  Próximo servicio
+                </Text>
+                <Text variant="bodyLarge">{fechaLargaConAnio(terminado.proximaFecha)}</Text>
+              </View>
+            </Card>
+          ) : null}
         </ScrollView>
         <Surface elevation={2} style={[styles.barra, { paddingBottom: insets.bottom + 12 }]}>
           <Button contentStyle={styles.botonContenido} mode="contained" onPress={() => router.back()}>
@@ -348,11 +554,61 @@ export default function ReporteScreen() {
     );
   }
 
+  if (!edicion && (resultado === null || eligiendo)) {
+    return (
+      <View style={[styles.pantalla, { backgroundColor: colors.background }]}>
+        <Stack.Screen options={{ title: "Reporte" }} />
+        <ScrollView contentContainerStyle={styles.contenido}>
+          <Text style={styles.pregunta} variant="headlineSmall">
+            ¿Cómo terminó la visita?
+          </Text>
+          {RESULTADOS.map((r) => (
+            <Card
+              key={r.clave}
+              mode="outlined"
+              onPress={() => {
+                if (r.clave !== resultado) pasoAlcanzado.current = 0;
+                setResultado(r.clave);
+                setEligiendo(false);
+                setPaso(0);
+                setAviso(null);
+              }}
+              style={styles.card}
+            >
+              <View style={styles.opcion}>
+                <MaterialCommunityIcons color={colors.primary} name={r.icono as Icono} size={32} />
+                <View style={styles.cardTexto}>
+                  <Text variant="titleMedium">{r.nombre}</Text>
+                  <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+                    {r.detalle}
+                  </Text>
+                </View>
+                <MaterialCommunityIcons color={colors.onSurfaceVariant} name="chevron-right" size={24} />
+              </View>
+            </Card>
+          ))}
+        </ScrollView>
+      </View>
+    );
+  }
+
+  /** The full report, the only one that applies parts, installs units and closes the service. */
+  const completo = !edicion && resultado === "realizado";
+  const reprograma = !edicion && (resultado === "incompleto" || resultado === "no-realizado");
+  const pasos = edicion
+    ? PASOS_EDICION
+    : resultado === "incompleto"
+      ? PASOS_INCOMPLETO
+      : resultado === "no-realizado"
+        ? PASOS_NO_REALIZADO
+        : PASOS;
+  /** The step where the motive and the new day are asked. */
+  const pasoReprogramar = resultado === "incompleto" ? 2 : 0;
+  const acciones = completo ? ACCIONES : ACCIONES.filter((a) => a.clave !== "retirar");
   const variosEquipos = captura.equipos.length > 1;
-  const esInstalacion = captura.tipoServicio.toUpperCase() === "INSTALACION";
+  // Which units an installation put in is only said when the service is done.
+  const esInstalacion = completo && captura.tipoServicio.toUpperCase() === "INSTALACION";
   const equiposLibres = captura.equipos.filter((e) => !e.instalado || e.enServicio);
-  const nombreEquipo = (e: { nombreEquipo: string; noSerie: string }) =>
-    `${e.nombreEquipo}${e.noSerie ? ` · Serie ${e.noSerie}` : ""}`;
   const instaladosTexto =
     captura.equipos
       .filter((e) => instalados.includes(e.idEquipoSerie))
@@ -374,7 +630,8 @@ export default function ReporteScreen() {
     .map((equipo) => ({
       equipo,
       trabajos: trabajos.filter((t) => !equipo || t.idEquipoSerie === equipo.idEquipoSerie),
-      nuevas: nuevas.filter((n) => !equipo || n.idEquipoSerie === equipo.idEquipoSerie),
+      // New parts are only installed by a full report; they wait here if the outcome changes back.
+      nuevas: completo ? nuevas.filter((n) => !equipo || n.idEquipoSerie === equipo.idEquipoSerie) : [],
     }))
     .filter((g) => g.trabajos.length > 0 || g.nuevas.length > 0);
 
@@ -469,15 +726,21 @@ export default function ReporteScreen() {
 
   // ---- Validation per step ----
   function problemaDelPaso(): string | null {
-    if (paso === 0) {
+    if (paso === 0 && resultado !== "no-realizado") {
       if (esInstalacion && instalados.length === 0) return "Marca al menos un equipo instalado.";
-      if (trabajos.some((t) => !t.cambio && !t.limpieza && !t.verificacion && !t.retirar)) {
+      // Removing a part only counts in a full report.
+      if (trabajos.some((t) => !t.cambio && !t.limpieza && !t.verificacion && !(completo && t.retirar))) {
         return "Elige qué le hiciste a cada refacción, o quítala.";
       }
     }
-    if (paso === PASO_FIRMA) {
+    if (completo && paso === PASO_FIRMA) {
       if (!nombreFirma.trim()) return "Escribe el nombre de quien recibe.";
       if (!firma) return "Falta la firma del cliente.";
+    }
+    if (reprograma && paso === pasoReprogramar) {
+      if (!motivo.trim()) return resultado === "incompleto" ? "Escribe por qué no se terminó." : "Escribe por qué no se realizó.";
+      if (!nuevaFecha) return "Elige el nuevo día.";
+      if (nuevaFecha === captura?.fechaServicio?.slice(0, 10)) return "Elige un día distinto al que ya tiene el servicio.";
     }
     return null;
   }
@@ -489,42 +752,83 @@ export default function ReporteScreen() {
       return;
     }
     setAviso(null);
-    if (paso < PASOS.length - 1) setPaso(paso + 1);
+    if (paso < pasos.length - 1) setPaso(paso + 1);
     else enviar();
   }
 
-  function enviar() {
-    if (!captura || !firma) return;
+  const renglones = () =>
+    trabajos
+      .filter((t) => !t.retirar)
+      .map((t) => ({
+        idEquipoSerie: t.idEquipoSerie,
+        idEquipoDetalleSerie: t.idEquipoDetalleSerie,
+        idRefaccion: t.idRefaccion,
+        cambio: t.cambio,
+        cantidad: t.cambio ? t.cantidad : null,
+        limpieza: t.limpieza,
+        verificacion: t.verificacion,
+      }));
+  const insumosDelReporte = () => insumos.map(({ idRefaccion, cantidad }) => ({ idRefaccion, cantidad }));
+
+  /** Online only: unlike a report, the new day is something the technician needs confirmed now. */
+  function reprogramar() {
+    if (!captura || !nuevaFecha) return;
     setEnviando(true);
+    reprogramarServicio(id, {
+      fechaServicio: nuevaFecha,
+      motivo: motivo.trim(),
+      avance:
+        resultado === "incompleto"
+          ? // The step no longer shows the observations, so the service keeps the ones it had.
+            { renglones: renglones(), insumos: insumosDelReporte(), observaciones: captura.observaciones ?? "" }
+          : undefined,
+    })
+      .then(() => {
+        liberarSalida();
+        borrarBorrador(id);
+        // The service may have been today's last pending one.
+        sincronizarSeguimiento().catch(() => undefined);
+        setTerminado({ estado: "enviado", cliente: captura.cliente, proximaFecha: null, reprogramadoPara: nuevaFecha });
+      })
+      .catch((err: AxiosError<{ message?: string }>) =>
+        setAviso(
+          esFaltaDeConexion(err)
+            ? "Sin conexión. Reprograma cuando tengas señal; lo capturado se queda en el teléfono."
+            : (err.response?.data?.message ?? "No se pudo reprogramar el servicio."),
+        ),
+      )
+      .finally(() => {
+        setEnviando(false);
+        setConfirmarReprogramacion(false);
+      });
+  }
+
+  function enviar() {
+    if (reprograma) return setConfirmarReprogramacion(true);
+    if (!captura || (!edicion && !firma)) return;
+    setEnviando(true);
+    const cierre: Partial<FinalizarPayload> =
+      edicion || !firma
+        ? {}
+        : {
+            equiposInstalados: esInstalacion ? instalados : undefined,
+            proximo: { fecha: captura.proximaFecha, hora: HORA_PROXIMO },
+            firma: { nombre: nombreFirma.trim(), imagen: firma },
+          };
     const payload: FinalizarPayload = {
-      equiposInstalados: esInstalacion ? instalados : undefined,
+      ...cierre,
       piezasInstaladas: nuevas.map(({ idEquipoSerie, idRefaccion, cantidad }) => ({
         idEquipoSerie,
         idRefaccion,
         cantidad,
       })),
       piezasRetiradas: trabajos.filter((t) => t.retirar).map((t) => t.idEquipoDetalleSerie),
-      renglones: trabajos
-        .filter((t) => !t.retirar)
-        .map((t) => ({
-          idEquipoSerie: t.idEquipoSerie,
-          idEquipoDetalleSerie: t.idEquipoDetalleSerie,
-          idRefaccion: t.idRefaccion,
-          cambio: t.cambio,
-          cantidad: t.cambio ? t.cantidad : null,
-          limpieza: t.limpieza,
-          verificacion: t.verificacion,
-        })),
-      insumos: insumos.map(({ idRefaccion, cantidad }) => ({
-        idRefaccion,
-        cantidad,
-      })),
+      renglones: renglones(),
+      insumos: insumosDelReporte(),
       observacionesAntes: captura.observacionesAntes,
       observaciones: observaciones.trim(),
-      proximo: { fecha: captura.proximaFecha, hora: HORA_PROXIMO },
-      firma: { nombre: nombreFirma.trim(), imagen: firma },
     };
-    const datos = { cliente: captura.cliente, proximaFecha: captura.proximaFecha };
+    const datos = { cliente: captura.cliente, proximaFecha: edicion ? null : captura.proximaFecha };
     const salir = (estado: Terminado["estado"]) => {
       liberarSalida();
       borrarBorrador(id);
@@ -537,7 +841,19 @@ export default function ReporteScreen() {
           setAviso(err.response?.data?.message ?? "No se pudo enviar el reporte.");
           return;
         }
-        const reporte: Reporte = { paso, instalados, trabajos, nuevas, insumos, observaciones, nombreFirma, firma };
+        const reporte: Reporte = {
+          resultado,
+          paso,
+          instalados,
+          trabajos,
+          nuevas,
+          insumos,
+          observaciones,
+          nombreFirma,
+          firma,
+          motivo,
+          nuevaFecha,
+        };
         try {
           await encolarEnvio({ idServicio: id, cliente: captura.cliente, payload, reporte });
           salir("en-espera");
@@ -548,29 +864,44 @@ export default function ReporteScreen() {
       .finally(() => setEnviando(false));
   }
 
-  const ultimo = paso === PASOS.length - 1;
+  const ultimo = paso === pasos.length - 1;
   // Optional steps left blank read as skipped; an installation always confirms its units on step 0.
+  // Only optional steps can be skipped; the motive and the new day of an unfinished visit are required.
   const pasoVacio =
-    (paso === 0 && !esInstalacion && trabajos.length === 0 && nuevas.length === 0) ||
+    (paso === 0 &&
+      !esInstalacion &&
+      resultado !== "no-realizado" &&
+      trabajos.length === 0 &&
+      (!completo || nuevas.length === 0)) ||
     (paso === 1 && insumos.length === 0) ||
-    (paso === 2 && !observaciones.trim());
+    (paso === 2 && resultado !== "incompleto" && !observaciones.trim());
 
 
   return (
-    <View style={[styles.pantalla, { backgroundColor: colors.background }]}>
-      <Stack.Screen options={{ title: "Reporte" }} />
-      <ProgressBar progress={(paso + 1) / PASOS.length} />
+    <Animated.View style={[styles.pantalla, { backgroundColor: colors.background }, sobreElTeclado]}>
+      <Stack.Screen options={{ title: edicion ? "Editar reporte" : "Reporte" }} />
+      <ProgressBar progress={(paso + 1) / pasos.length} />
       <Text style={[styles.paso, { color: colors.onSurfaceVariant }]} variant="labelLarge">
-        Paso {paso + 1} de {PASOS.length}
+        Paso {paso + 1} de {pasos.length}
       </Text>
       <View style={styles.tituloFila}>
-        <MaterialCommunityIcons color={colors.primary} name={ICONOS_PASO[paso]} size={28} />
+        <MaterialCommunityIcons
+          color={colors.primary}
+          name={
+            resultado === "no-realizado"
+              ? "calendar-remove-outline"
+              : resultado === "incompleto" && paso === 2
+                ? "calendar-refresh"
+                : ICONOS_PASO[paso]
+          }
+          size={28}
+        />
         <Text style={styles.tituloPaso} variant="headlineSmall">
-          {paso === 0 && esInstalacion ? "Equipos y refacciones" : PASOS[paso]}
+          {paso === 0 && esInstalacion ? "Equipos y refacciones" : pasos[paso]}
         </Text>
       </View>
 
-      {paso === PASO_FIRMA ? (
+      {completo && paso === PASO_FIRMA ? (
         <View style={styles.firmaPaso}>
           <TextInput
             autoCapitalize="words"
@@ -592,7 +923,23 @@ export default function ReporteScreen() {
         </View>
       ) : (
         <ScrollView contentContainerStyle={styles.contenido} keyboardShouldPersistTaps="handled">
-          {paso === 0 ? (
+          {reprograma && paso === 0 && resultado === "no-realizado" ? (
+            <CamposReprogramacion
+              fecha={nuevaFecha}
+              motivo={motivo}
+              onFecha={(fecha) => {
+                setNuevaFecha(fecha);
+                setAviso(null);
+              }}
+              onMotivo={(texto) => {
+                setMotivo(texto);
+                setAviso(null);
+              }}
+              pregunta="¿Por qué no se realizó?"
+            />
+          ) : null}
+
+          {paso === 0 && resultado !== "no-realizado" ? (
             <>
               {esInstalacion ? (
                 <>
@@ -656,7 +1003,7 @@ export default function ReporteScreen() {
                             />
                           </View>
                           <View style={styles.chips}>
-                            {ACCIONES.map((a) => (
+                            {acciones.map((a) => (
                               <Chip
                                 icon={a.icono}
                                 key={a.clave}
@@ -722,15 +1069,17 @@ export default function ReporteScreen() {
               >
                 Seleccionar refacción del equipo
               </Button>
-              <Button
-                contentStyle={styles.botonContenido}
-                icon="plus-circle-outline"
-                mode="outlined"
-                onPress={() => setBuscador("nueva")}
-                style={styles.separado}
-              >
-                Instalar refacción nueva
-              </Button>
+              {!completo ? null : (
+                <Button
+                  contentStyle={styles.botonContenido}
+                  icon="plus-circle-outline"
+                  mode="outlined"
+                  onPress={() => setBuscador("nueva")}
+                  style={styles.separado}
+                >
+                  Instalar refacción nueva
+                </Button>
+              )}
             </>
           ) : null}
 
@@ -774,26 +1123,52 @@ export default function ReporteScreen() {
 
           {paso === 2 ? (
             <>
-              <Dato icono="clipboard-text-outline" titulo="Observaciones antes del servicio">
-                {captura.observacionesAntes?.trim() || "Sin observaciones"}
-              </Dato>
+              {/* An unfinished visit only asks why; the observations are written when the service is done. */}
+              {resultado === "incompleto" && !edicion ? null : (
+                <>
+                  <Dato icono="clipboard-text-outline" titulo="Observaciones antes del servicio">
+                    {captura.observacionesAntes?.trim() || "Sin observaciones"}
+                  </Dato>
 
-              <Subtitulo icono="pencil-outline">Observaciones para el próximo servicio</Subtitulo>
-              <TextInput
-                mode="outlined"
-                multiline
-                onChangeText={setObservaciones}
-                style={styles.observaciones}
-                value={observaciones}
-              />
-              <HelperText style={styles.opcional} type="info">
-                Opcional
-              </HelperText>
+                  <Subtitulo icono="pencil-outline">Observaciones para el próximo servicio</Subtitulo>
+                  <TextInput
+                    mode="outlined"
+                    multiline
+                    onChangeText={setObservaciones}
+                    style={styles.observaciones}
+                    value={observaciones}
+                  />
+                  <HelperText style={styles.opcional} type="info">
+                    Opcional
+                  </HelperText>
+                </>
+              )}
 
-              <Divider style={styles.separador} />
-              <Dato icono="calendar-month-outline" titulo="Próximo servicio">
-                {fechaLarga(captura.proximaFecha)}
-              </Dato>
+              {completo ? (
+                <>
+                  <Divider style={styles.separador} />
+                  <Dato icono="calendar-month-outline" titulo="Próximo servicio">
+                    {fechaLargaConAnio(captura.proximaFecha)}
+                  </Dato>
+                </>
+              ) : null}
+              {resultado === "incompleto" ? (
+                <>
+                  <CamposReprogramacion
+                    fecha={nuevaFecha}
+                    motivo={motivo}
+                    onFecha={(fecha) => {
+                      setNuevaFecha(fecha);
+                      setAviso(null);
+                    }}
+                    onMotivo={(texto) => {
+                      setMotivo(texto);
+                      setAviso(null);
+                    }}
+                    pregunta="¿Por qué no se terminó?"
+                  />
+                </>
+              ) : null}
             </>
           ) : null}
 
@@ -805,21 +1180,31 @@ export default function ReporteScreen() {
                 </Resumen>
               ) : null}
               <Resumen icono="cog-outline" onEditar={() => setPaso(0)} titulo="Equipos y refacciones">
-                <ResumenRefacciones equipos={captura.equipos} nuevas={nuevas} trabajos={trabajos} />
+                <ResumenRefacciones equipos={captura.equipos} nuevas={completo ? nuevas : []} trabajos={trabajos} />
               </Resumen>
               <Resumen icono="flask-outline" onEditar={() => setPaso(1)} titulo="Insumos">
                 <ResumenInsumos insumos={insumos} />
               </Resumen>
-              <Resumen icono="note-text-outline" onEditar={() => setPaso(2)} titulo="Observaciones">
-                <Nota>{observaciones.trim() || "Sin observaciones"}</Nota>
-              </Resumen>
-              <Resumen icono="calendar-month-outline" titulo="Próximo servicio">
-                {fechaLarga(captura.proximaFecha)}
-              </Resumen>
+              {resultado === "incompleto" && !edicion ? null : (
+                <Resumen icono="note-text-outline" onEditar={() => setPaso(2)} titulo="Observaciones">
+                  <Nota>{observaciones.trim() || "Sin observaciones"}</Nota>
+                </Resumen>
+              )}
+              {completo ? (
+                <Resumen icono="calendar-month-outline" titulo="Próximo servicio">
+                  {fechaLargaConAnio(captura.proximaFecha)}
+                </Resumen>
+              ) : null}
+              {resultado === "incompleto" && !edicion ? (
+                <Resumen icono="calendar-refresh" onEditar={() => setPaso(2)} titulo="No se terminó">
+                  <Nota titulo="Motivo">{motivo.trim()}</Nota>
+                  <Nota titulo="Nuevo día">{nuevaFecha ? fechaLarga(nuevaFecha) : "Sin elegir"}</Nota>
+                </Resumen>
+              ) : null}
             </>
           ) : null}
 
-          {paso === PASO_CONFIRMAR ? (
+          {completo && paso === PASO_CONFIRMAR ? (
             <>
               <Resumen icono="store-outline" titulo="Cliente">
                 {captura.cliente}
@@ -830,7 +1215,7 @@ export default function ReporteScreen() {
                 </Resumen>
               ) : null}
               <Resumen icono="cog-outline" titulo="Equipos y refacciones">
-                <ResumenRefacciones equipos={captura.equipos} nuevas={nuevas} trabajos={trabajos} />
+                <ResumenRefacciones equipos={captura.equipos} nuevas={completo ? nuevas : []} trabajos={trabajos} />
               </Resumen>
               <Resumen icono="flask-outline" titulo="Insumos">
                 <ResumenInsumos insumos={insumos} />
@@ -866,7 +1251,7 @@ export default function ReporteScreen() {
           </HelperText>
         ) : null}
         <View style={styles.botones}>
-          {paso > 0 ? (
+          {paso > 0 || !edicion ? (
             <Button
               contentStyle={styles.botonContenido}
               disabled={enviando}
@@ -880,13 +1265,23 @@ export default function ReporteScreen() {
           <Button
             contentStyle={styles.botonContenido}
             disabled={enviando}
-            icon={ultimo ? "check" : undefined}
+            icon={ultimo ? (edicion ? "content-save-outline" : reprograma ? "calendar-refresh" : "check") : undefined}
             loading={enviando}
             mode="contained"
             onPress={siguiente}
             style={styles.boton}
           >
-            {ultimo ? "Realizado" :paso === 3 ? "Pasar a firma" : pasoVacio ? "Omitir" : "Siguiente"}
+            {ultimo
+              ? edicion
+                ? "Guardar cambios"
+                : reprograma
+                  ? "Reprogramar"
+                  : "Realizado"
+              : paso === 3
+                ? "Pasar a firma"
+                : pasoVacio
+                  ? "Omitir"
+                  : "Siguiente"}
           </Button>
         </View>
       </Surface>
@@ -940,13 +1335,39 @@ export default function ReporteScreen() {
       />
 
       <Portal>
+        <Dialog
+          dismissable={!enviando}
+          onDismiss={() => setConfirmarReprogramacion(false)}
+          visible={confirmarReprogramacion}
+        >
+          <Dialog.Title>¿Reprogramar el servicio?</Dialog.Title>
+          <Dialog.Content style={styles.acciones}>
+            <Text variant="bodyLarge">
+              Pasa al {nuevaFecha ? fechaLarga(nuevaFecha) : ""} como por confirmar; oficina lo vuelve a agendar.
+            </Text>
+            <Nota titulo="Motivo">{motivo.trim()}</Nota>
+            {resultado === "incompleto" ? (
+              <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+                Lo que registraste queda guardado para la siguiente visita.
+              </Text>
+            ) : null}
+          </Dialog.Content>
+          <Dialog.Actions>
+            <Button disabled={enviando} onPress={() => setConfirmarReprogramacion(false)}>
+              Cancelar
+            </Button>
+            <Button disabled={enviando} loading={enviando} onPress={reprogramar}>
+              Reprogramar
+            </Button>
+          </Dialog.Actions>
+        </Dialog>
         <Dialog onDismiss={() => setParteElegida(null)} visible={parte !== null}>
           <Dialog.Title>{parte?.refaccion}</Dialog.Title>
           <Dialog.Content style={styles.acciones}>
             <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
               ¿Qué le hiciste?
             </Text>
-            {ACCIONES.map((a) => (
+            {acciones.map((a) => (
               <Button
                 contentStyle={styles.botonContenido}
                 icon={a.icono}
@@ -978,11 +1399,51 @@ export default function ReporteScreen() {
           </Dialog.Content>
         </Dialog>
       </Portal>
-    </View>
+    </Animated.View>
   );
 }
 
 type Icono = keyof typeof MaterialCommunityIcons.glyphMap;
+
+/** The motive and the new day of a service that was not done or not finished. */
+function CamposReprogramacion({
+  pregunta,
+  motivo,
+  fecha,
+  onMotivo,
+  onFecha,
+}: {
+  pregunta: string;
+  motivo: string;
+  fecha: string | null;
+  onMotivo: (texto: string) => void;
+  onFecha: (fecha: string) => void;
+}) {
+  function elegirFecha() {
+    const manana = new Date();
+    manana.setDate(manana.getDate() + 1);
+    const [anio, mes, dia] = (fecha ?? "").split("-").map(Number);
+    DateTimePickerAndroid.open({
+      mode: "date",
+      value: fecha ? new Date(anio, mes - 1, dia) : manana,
+      minimumDate: new Date(),
+      onChange: (evento, elegida) => {
+        if (evento.type === "set" && elegida) onFecha(fechaKey(elegida));
+      },
+    });
+  }
+
+  return (
+    <>
+      <Subtitulo icono="comment-alert-outline">{pregunta}</Subtitulo>
+      <TextInput maxLength={500} mode="outlined" multiline onChangeText={onMotivo} style={styles.observaciones} value={motivo} />
+      <Subtitulo icono="calendar-month-outline">Nuevo día</Subtitulo>
+      <Button contentStyle={styles.botonContenido} icon="calendar-month-outline" mode="outlined" onPress={elegirFecha}>
+        {fecha ? fechaLarga(fecha) : "Elegir nuevo día"}
+      </Button>
+    </>
+  );
+}
 
 function Resumen({
   icono,
@@ -1188,6 +1649,15 @@ function Dato({
 const styles = StyleSheet.create({
   grupos: {
     gap: 12,
+  },
+  pregunta: {
+    marginBottom: 16,
+  },
+  opcion: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 16,
+    padding: 16,
   },
   equipoCaja: {
     borderWidth: 1,

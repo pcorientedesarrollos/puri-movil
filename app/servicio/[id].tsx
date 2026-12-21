@@ -17,6 +17,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { estadoDe } from "@/constants/estados";
+import { tieneBorrador } from "@/services/borrador";
 import { tipoServicioTexto } from "@/services/rutas";
 import { Antiguedad, getOrden, OrdenServicio } from "@/services/servicios";
 
@@ -149,6 +150,8 @@ export default function ServicioDetalleScreen() {
   const latitud = aNumero(lat);
   const longitud = aNumero(lng);
   const pendiente = orden.status === "CONFIRMADO";
+  const realizado = orden.status === "REALIZADO";
+  const porConfirmar = orden.status === "POR_CONFIRMAR";
   // The server only finalizes these types; uninstallations still need the ERP's workflow.
   const reportable = ["MANTENIMIENTO", "REPORTE_FALLA", "INSTALACION"].includes(
     String(orden.tipoServicio ?? "").toUpperCase()
@@ -174,7 +177,7 @@ export default function ServicioDetalleScreen() {
         <View style={styles.encabezado}>
           <Chip
             compact
-            icon={pendiente ? "clock-outline" : "check"}
+            icon={realizado ? "check" : "clock-outline"}
             style={[styles.estado, { backgroundColor: estado.fondo }]}
             textStyle={{ color: estado.color }}
           >
@@ -385,16 +388,27 @@ export default function ServicioDetalleScreen() {
         ) : null}
       </ScrollView>
 
-      {pendiente ? (
+      {porConfirmar ? (
+        <Surface elevation={2} style={[styles.barraAccion, { paddingBottom: insets.bottom + 12 }]}>
+          <View style={styles.avisoOficina}>
+            <MaterialCommunityIcons color={estado.color} name="calendar-clock" size={24} />
+            <Text style={{ color: colors.onSurfaceVariant, flex: 1 }} variant="bodyLarge">
+              {orden.motivoReprogramacion ? "Reprogramado." : "Por confirmar."} Podrás hacer el reporte cuando
+              oficina lo confirme.
+            </Text>
+          </View>
+        </Surface>
+      ) : null}
+      {pendiente || (realizado && reportable) ? (
         <Surface elevation={2} style={[styles.barraAccion, { paddingBottom: insets.bottom + 12 }]}>
           {reportable ? (
             <Button
               contentStyle={styles.botonContenido}
-              icon="clipboard-check-outline"
-              mode="contained"
+              icon={realizado ? "pencil-outline" : "clipboard-check-outline"}
+              mode={realizado ? "contained-tonal" : "contained"}
               onPress={() => router.push(`/servicio/${id}/reporte`)}
             >
-              Hacer reporte
+              {realizado ? "Editar reporte" : tieneBorrador(String(id)) ? "Continuar reporte" : "Hacer reporte"}
             </Button>
           ) : (
             <View style={styles.avisoOficina}>

@@ -73,11 +73,15 @@ const MESES = [
 ];
 const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 
+/** "2026-12-20", from the phone's local date. */
+export function fechaKey(fecha: Date) {
+  const mes = String(fecha.getMonth() + 1).padStart(2, '0');
+  const dia = String(fecha.getDate()).padStart(2, '0');
+  return `${fecha.getFullYear()}-${mes}-${dia}`;
+}
+
 export function hoyKey() {
-  const hoy = new Date();
-  const mes = String(hoy.getMonth() + 1).padStart(2, '0');
-  const dia = String(hoy.getDate()).padStart(2, '0');
-  return `${hoy.getFullYear()}-${mes}-${dia}`;
+  return fechaKey(new Date());
 }
 
 /** "jueves 11 de diciembre" */
@@ -85,6 +89,11 @@ export function fechaLarga(fecha: string) {
   const [anio, mes, dia] = fecha.split('-').map(Number);
   const date = new Date(anio, mes - 1, dia);
   return `${DIAS[date.getDay()]} ${dia} de ${MESES[mes - 1]}`;
+}
+
+/** "jueves 11 de junio de 2027" */
+export function fechaLargaConAnio(fecha: string) {
+  return `${fechaLarga(fecha)} de ${fecha.slice(0, 4)}`;
 }
 
 /** "diciembre" */

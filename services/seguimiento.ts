@@ -185,7 +185,14 @@ async function planDeHoy(): Promise<Plan | null> {
     const plan: Plan = {
       dia,
       servicios: servicios
-        .filter((s) => s.fechaServicio.slice(0, 10) === dia && s.latitud !== null && s.longitud !== null)
+        // A rescheduled service waiting for confirmation is not today's work yet.
+        .filter(
+          (s) =>
+            s.status !== "POR_CONFIRMAR" &&
+            s.fechaServicio.slice(0, 10) === dia &&
+            s.latitud !== null &&
+            s.longitud !== null,
+        )
         .map((s) => ({
           id: s.idServicioEquipo,
           latitud: s.latitud as number,

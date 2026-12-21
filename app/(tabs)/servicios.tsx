@@ -14,6 +14,7 @@ import {
 } from "react-native-paper";
 
 import { ESTADOS, estadoDe } from "@/constants/estados";
+import { tieneBorrador } from "@/services/borrador";
 import { getTecnicoId } from "@/services/auth";
 import { fechaLarga, hoyKey, nombreMes, tipoServicioTexto } from "@/services/rutas";
 import { getServiciosDelMes, ServicioResumen } from "@/services/servicios";
@@ -345,6 +346,11 @@ function FilaServicio({ servicio, parada }: { servicio: ServicioResumen; parada:
           </Text>
           <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
             {tipoServicioTexto(servicio.tipoServicio)}
+            {servicio.status === "POR_CONFIRMAR" ? (
+              <Text style={{ color: estadoDe(servicio.status).color }}>{"  ·  Por confirmar"}</Text>
+            ) : tieneBorrador(String(servicio.idServicioEquipo)) ? (
+              <Text style={{ color: colors.error }}>{"  ·  Reporte sin terminar"}</Text>
+            ) : null}
           </Text>
         </View>
       </View>

@@ -4,6 +4,7 @@ import { Linking, StyleSheet, View } from "react-native";
 import { Button, Text, TouchableRipple, useTheme } from "react-native-paper";
 
 import { estadoDe } from "@/constants/estados";
+import { tieneBorrador } from "@/services/borrador";
 import {
   enlaceGoogleMaps,
   estaRealizada,
@@ -69,6 +70,9 @@ export function ParadaItem({
           </Text>
           <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
             {realizada ? "Realizado" : tipoServicioTexto(parada.tipoServicio)}
+            {!realizada && tieneBorrador(String(parada.idServicioEquipo)) ? (
+              <Text style={{ color: colors.error }}>{"  ·  Reporte sin terminar"}</Text>
+            ) : null}
           </Text>
           {conDireccion && parada.direccion ? (
             <Text numberOfLines={1} style={{ color: colors.onSurfaceVariant }} variant="bodySmall">
