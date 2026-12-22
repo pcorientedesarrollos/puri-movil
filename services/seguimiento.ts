@@ -25,8 +25,15 @@ const CERCA_M = 1000;
 /** Back to sparse readings only past this, so a departure is still seen with precise points. */
 const LEJOS_M = 1500;
 const PUNTOS_POR_ENVIO = 200;
-/** About a week of readings: past this the oldest are dropped so the file can't grow forever. */
-const MAX_PUNTOS_GUARDADOS = 20_000;
+/** Unsent readings older than this no longer say where the technician is or was on a visit. */
+const MAX_ANTIGUEDAD_MS = 48 * 3_600_000;
+/** Hard cap on top of the age limit, so the file can't grow forever; the oldest go first. */
+const MAX_PUNTOS_GUARDADOS = 2_000;
+/** Tries per batch when the server answers badly or not at all, with a growing wait between them. */
+const INTENTOS_POR_LOTE = 3;
+const ESPERA_BASE_MS = 2_000;
+/** A healthy send takes under a second; past this the server is not going to answer. */
+const TIMEOUT_ENVIO_MS = 15_000;
 
 type Modo = "cerca" | "lejos";
 
@@ -117,12 +124,42 @@ async function nivelDeBateria(): Promise<number | null> {
 
 function agregarPuntos(nuevos: Punto[]) {
   return enOrden(async () => {
-    const todos = [...leerJson<Punto[]>(archivoPuntos(), []), ...nuevos];
+    const desde = Date.now() - MAX_ANTIGUEDAD_MS;
+    const todos = [...leerJson<Punto[]>(archivoPuntos(), []), ...nuevos].filter(
+      (p) => Date.parse(p.registradoEn) >= desde,
+    );
     await escribirJson(archivoPuntos(), todos.slice(-MAX_PUNTOS_GUARDADOS));
   });
 }
 
 let envio: Promise<void> | null = null;
+
+/** "esperar" keeps the batch on the phone for the next send; "listo" means it can leave the file. */
+async function mandarLote(enJornada: boolean, lote: Punto[]): Promise<"listo" | "esperar"> {
+  for (let intento = 0; intento < INTENTOS_POR_LOTE; intento++) {
+    try {
+      await api.post("/rutas/posiciones", { enJornada, puntos: lote }, { timeout: TIMEOUT_ENVIO_MS });
+      return "listo";
+    } catch (err) {
+      if (!(err instanceof AxiosError)) return "esperar";
+      const estado = err.response?.status;
+      // No answer and not a timeout means no connection (the code differs per HTTP adapter):
+      // trying again right now only burns battery. A timeout is a server that didn't answer.
+      if (!err.response && err.code !== "ECONNABORTED" && err.code !== "ETIMEDOUT") return "esperar";
+      // The server's own refusal of the body (JSON message): no retry can fix it. A 400 from the
+      // token check is plain text and says nothing about the points, so those are kept.
+      if (estado === 400 && typeof err.response?.data === "object" && err.response.data !== null) return "listo";
+      // Other 4xx (expired session, forbidden, missing route) won't change within seconds.
+      if (estado !== undefined && estado < 500 && estado !== 408 && estado !== 429) return "esperar";
+      if (intento < INTENTOS_POR_LOTE - 1) {
+        // Random half to full wait, so phones that failed together don't retry together.
+        const espera = ESPERA_BASE_MS * 2 ** intento;
+        await new Promise((resolver) => setTimeout(resolver, espera / 2 + Math.random() * (espera / 2)));
+      }
+    }
+  }
+  return "esperar";
+}
 
 /** Sends the saved points; without signal they stay on the phone for the next try. */
 export function enviarPuntos(enJornada: boolean): Promise<void> {
@@ -130,13 +167,7 @@ export function enviarPuntos(enJornada: boolean): Promise<void> {
     try {
       for (;;) {
         const lote = leerJson<Punto[]>(archivoPuntos(), []).slice(0, PUNTOS_POR_ENVIO);
-        try {
-          await api.post("/rutas/posiciones", { enJornada, puntos: lote }, { timeout: 30_000 });
-        } catch (err) {
-          const estado = err instanceof AxiosError ? err.response?.status : undefined;
-          // Only a refused body is dropped: no retry can fix it. Anything else waits.
-          if (estado !== 400) return;
-        }
+        if ((await mandarLote(enJornada, lote)) === "esperar") return;
         if (lote.length === 0) return;
         await enOrden(async () => {
           const enviados = new Set(lote.map((p) => p.registradoEn));
