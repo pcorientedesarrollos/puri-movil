@@ -20,8 +20,9 @@ export type RutaTecnico = {
   servicios: ParadaRuta[];
 };
 
-export async function getMisRutas() {
-  const { data } = await api.get<RutaTecnico[]>('/rutas/mias');
+/** An admin passes the technician being viewed; the server ignores it for anyone else. */
+export async function getMisRutas(idTecnico?: string | null) {
+  const { data } = await api.get<RutaTecnico[]>('/rutas/mias', { params: idTecnico ? { idTecnico } : undefined });
   return data;
 }
 

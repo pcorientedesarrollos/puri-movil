@@ -5,7 +5,7 @@ import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
 
 import api from "@/services/api";
-import { getTecnicoId } from "@/services/auth";
+import { getTecnicoId, haySesionDeTecnico } from "@/services/auth";
 import { enviosPendientes } from "@/services/envios";
 import { hoyKey } from "@/services/rutas";
 import { getServiciosDelMes } from "@/services/servicios";
@@ -202,6 +202,28 @@ export async function detenerSeguimiento() {
   await enviarPuntos(false).catch(() => undefined);
 }
 
+/**
+ * Installing a new APK over the old one keeps the registered task and the old token, so tracking
+ * can outlive the session it belonged to.
+ */
+export async function detenerSiNoHaySesion(): Promise<boolean> {
+  // A failed read of the secure storage is not proof of a missing session.
+  if (await haySesionDeTecnico().catch(() => true)) return false;
+  if (await estaActivo()) await detenerSeguimiento();
+  return true;
+}
+
+/** Android keeps the options the task was registered with, even from a previous app version. */
+async function tieneOpcionesVigentes(modo: Modo) {
+  const actuales = await TaskManager.getTaskOptionsAsync<Location.LocationTaskOptions | null>(TAREA);
+  const { accuracy, timeInterval, distanceInterval } = opciones(modo);
+  return (
+    actuales?.accuracy === accuracy &&
+    actuales?.timeInterval === timeInterval &&
+    actuales?.distanceInterval === distanceInterval
+  );
+}
+
 async function planDeHoy(): Promise<Plan | null> {
   const idTecnico = await getTecnicoId();
   if (!idTecnico) return null;
@@ -295,6 +317,11 @@ export async function sincronizarSeguimiento(): Promise<EstadoSeguimiento> {
   if (!activo) {
     await escribirJson(archivoModo(), "cerca");
     await Location.startLocationUpdatesAsync(TAREA, opciones("cerca"));
+  } else {
+    const modo = leerModo();
+    const vigentes = await tieneOpcionesVigentes(modo).catch(() => true);
+    // The running task still tracks if this fails; the next sync tries again.
+    if (!vigentes) await Location.startLocationUpdatesAsync(TAREA, opciones(modo)).catch(() => undefined);
   }
   enviarPuntos(true).catch(() => undefined);
   return "activo";
@@ -302,6 +329,7 @@ export async function sincronizarSeguimiento(): Promise<EstadoSeguimiento> {
 
 TaskManager.defineTask<{ locations: Location.LocationObject[] }>(TAREA, async ({ data, error }) => {
   if (error || !data?.locations?.length) return;
+  if (await detenerSiNoHaySesion()) return;
 
   const bateria = await nivelDeBateria();
   await agregarPuntos(data.locations.map((l) => aPunto(l, bateria)));

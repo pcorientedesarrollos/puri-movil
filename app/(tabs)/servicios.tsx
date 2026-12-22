@@ -15,7 +15,8 @@ import {
 
 import { ESTADOS, estadoDe } from "@/constants/estados";
 import { tieneBorrador } from "@/services/borrador";
-import { getTecnicoId } from "@/services/auth";
+import { useTituloDelTecnico } from "@/components/titulo-tecnico";
+import { esAdmin, getTecnicoId } from "@/services/auth";
 import { fechaLarga, hoyKey, nombreMes, tipoServicioTexto } from "@/services/rutas";
 import { getServiciosDelMes, ServicioResumen } from "@/services/servicios";
 
@@ -95,6 +96,7 @@ function abrirServicio(servicio: ServicioResumen) {
 
 export default function ServiciosScreen() {
   const { colors } = useTheme();
+  useTituloDelTecnico("Servicios");
   const hoy = hoyKey();
   const [vista, setVista] = useState<Vista>("lista");
   const [periodo, setPeriodo] = useState<Periodo>("proximos");
@@ -110,7 +112,13 @@ export default function ServiciosScreen() {
     () =>
       getTecnicoId()
         .then((idTecnico) => {
-          if (!idTecnico) throw new Error("No encontramos tu sesión. Inicia sesión de nuevo.");
+          if (!idTecnico) {
+            return esAdmin().then((admin) => {
+              throw new Error(
+                admin ? "Elige un técnico en la pestaña Técnicos." : "No encontramos tu sesión. Inicia sesión de nuevo."
+              );
+            });
+          }
           const [anio, numero] = mes.split("-").map(Number);
           return getServiciosDelMes(idTecnico, anio, numero);
         })

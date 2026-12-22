@@ -1,3 +1,5 @@
+import * as Application from "expo-application";
+import Constants from "expo-constants";
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { RefreshControl, SectionList, StyleSheet, View } from "react-native";
@@ -12,7 +14,7 @@ import {
 } from "react-native-paper";
 
 import { normalizar } from "@/components/reporte";
-import { getSesionInfo, logout, SesionInfo } from "@/services/auth";
+import { esAdmin, getSesionInfo, logout, SesionInfo } from "@/services/auth";
 import { detenerSeguimiento } from "@/services/seguimiento";
 import { getMiInventario, PiezaInventario } from "@/services/inventario";
 
@@ -22,6 +24,8 @@ const ABREVIATURAS: Record<string, string> = {
   GRAMO: "g",
   MLT: "ml",
 };
+// An OTA changes the first number without touching the installed APK.
+const VERSION = `Versión ${Constants.expoConfig?.version ?? "desconocida"} (APK ${Application.nativeApplicationVersion ?? "desconocido"})`;
 const VARIOS = "VARIOS";
 const POR_REVISAR = "Por revisar";
 
@@ -105,7 +109,9 @@ export default function PerfilScreen() {
     if (saliendo) return;
     setSaliendo(true);
     // Stops before the token is gone, so the last points still reach the server.
-    detenerSeguimiento()
+    // An admin never tracked, so there is nothing to flush.
+    esAdmin()
+      .then((admin) => (admin ? undefined : detenerSeguimiento()))
       .catch(() => undefined)
       .then(() => logout())
       .catch(() => undefined)
@@ -157,6 +163,9 @@ export default function PerfilScreen() {
               {info.usuario}
             </Text>
           ) : null}
+          <Text style={{ color: colors.onSurfaceVariant }} variant="bodySmall">
+            {VERSION}
+          </Text>
         </View>
       </View>
 

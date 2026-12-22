@@ -9,10 +9,12 @@ import { Button, Card, Screen, TextField, colors, spacing } from "@/design-syste
 import {
   authenticateWithBiometrics,
   canUseBiometrics,
+  esAdmin,
   getBiometricLabel,
   hasStoredSession,
   login,
 } from "@/services/auth";
+import { detenerSiNoHaySesion } from "@/services/seguimiento";
 
 type ApiErrorResponse = {
   message?: string;
@@ -82,6 +84,7 @@ export default function LoginScreen() {
     }
 
     checkBiometrics();
+    detenerSiNoHaySesion().catch(() => undefined);
 
     return () => {
       isMounted = false;
@@ -100,8 +103,8 @@ export default function LoginScreen() {
     setError("");
 
     try {
-      await login(cleanUsuario, password);
-      router.replace("/rutas");
+      const sesion = await login(cleanUsuario, password);
+      router.replace(sesion.esAdmin ? "/tecnicos" : "/rutas");
     } catch (err) {
       const axiosError = err as AxiosError<ApiErrorResponse>;
       const backendMessage = axiosError.response?.data?.message;
@@ -143,7 +146,7 @@ export default function LoginScreen() {
         return;
       }
 
-      router.replace("/rutas");
+      router.replace((await esAdmin()) ? "/tecnicos" : "/rutas");
     } catch {
       setError("No pudimos iniciar sesión con biometría.");
     } finally {

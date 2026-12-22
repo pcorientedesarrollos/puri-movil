@@ -13,6 +13,8 @@ import {
 } from "react-native-paper";
 
 import { IniciarRutaButton, ParadaItem } from "@/components/rutas";
+import { useTituloDelTecnico } from "@/components/titulo-tecnico";
+import { esAdmin, getTecnicoId } from "@/services/auth";
 import {
   fechaLarga,
   getMisRutas,
@@ -23,6 +25,7 @@ import {
 
 export default function RutasScreen() {
   const { colors } = useTheme();
+  useTituloDelTecnico("Rutas");
   const [rutas, setRutas] = useState<RutaTecnico[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [recargando, setRecargando] = useState(false);
@@ -30,12 +33,22 @@ export default function RutasScreen() {
 
   const cargar = useCallback(
     () =>
-      getMisRutas()
+      Promise.all([esAdmin(), getTecnicoId()])
+        .then(([admin, idTecnico]) => {
+          if (admin && !idTecnico) throw new Error("Elige un técnico en la pestaña Técnicos.");
+          return getMisRutas(admin ? idTecnico : null);
+        })
         .then((data) => {
           setRutas(data);
           setError(null);
         })
-        .catch(() => setError("No se pudieron cargar tus rutas.")),
+        .catch((err: Error) =>
+          setError(
+            err.message === "Elige un técnico en la pestaña Técnicos."
+              ? err.message
+              : "No se pudieron cargar tus rutas."
+          )
+        ),
     []
   );
 
