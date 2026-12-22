@@ -44,7 +44,8 @@ export async function login(usuario: string, password: string) {
 
 export async function logout() {
   // Frees the session on the server; without signal the office can release it.
-  await api.post('/login/tecnico/logout', null, { timeout: 8000 }).catch(() => undefined);
+  // An empty object, not null: axios serializes null as the text "null", which Express's JSON parser refuses with a 400.
+  await api.post('/login/tecnico/logout', {}, { timeout: 8000 }).catch(() => undefined);
   await limpiarSesionLocal();
 }
 
