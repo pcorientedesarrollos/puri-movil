@@ -34,6 +34,9 @@ import {
   FinalizarPayload,
   finalizarServicio,
   getCaptura,
+  getCobroDelReporte,
+  pesos,
+  PlanDeCobro,
   reprogramarServicio,
 } from "@/services/servicios";
 
@@ -61,7 +64,12 @@ const PASOS_NO_REALIZADO = ["No se realizó"];
 
 /** How the visit ended; it decides which report follows. */
 type Resultado = "realizado" | "incompleto" | "no-realizado";
-const RESULTADOS: { clave: Resultado; nombre: string; detalle: string; icono: string }[] = [
+const RESULTADOS: {
+  clave: Resultado;
+  nombre: string;
+  detalle: string;
+  icono: string;
+}[] = [
   {
     clave: "realizado",
     nombre: "Se realizó",
@@ -231,7 +239,8 @@ function reporteDelBorrador(data: CapturaServicio, borrador: Partial<Reporte>): 
   return {
     ...b,
     resultado,
-    paso: conFirma && resultado === "realizado" ? PASO_CONFIRMAR : Math.min(Math.max(Number(b.paso) || 0, 0), ultimoPaso),
+    paso:
+      conFirma && resultado === "realizado" ? PASO_CONFIRMAR : Math.min(Math.max(Number(b.paso) || 0, 0), ultimoPaso),
     firma: conFirma && resultado === "realizado" ? b.firma : null,
     motivo: typeof b.motivo === "string" ? b.motivo : "",
     nuevaFecha: typeof b.nuevaFecha === "string" ? b.nuevaFecha : null,
@@ -291,19 +300,28 @@ export default function ReporteScreen() {
   const [enviando, setEnviando] = useState(false);
   /** Moving the service to another day is asked once more before it is sent. */
   const [confirmarReprogramacion, setConfirmarReprogramacion] = useState(false);
+  const [cobro, setCobro] = useState<PlanDeCobro | null>(null);
   /** The report left this screen: sent, or kept on the phone until there is signal. */
   const [terminado, setTerminado] = useState<Terminado | null>(() => {
     const envio = leerEnvio(id);
     return envio && envio.rechazo === null
-      ? { estado: "en-espera", cliente: envio.cliente, proximaFecha: envio.payload.proximo?.fecha ?? null }
+      ? {
+          estado: "en-espera",
+          cliente: envio.cliente,
+          proximaFecha: envio.payload.proximo?.fecha ?? null,
+        }
       : null;
   });
   /** The draft was read: from here on every change is saved. */
   const [borradorListo, setBorradorListo] = useState(false);
 
   const opcionesCatalogo = useMemo(
-    () => (captura?.catalogo ?? []).map((i) => ({ clave: String(i.idRefaccion), titulo: i.refaccion })),
-    [captura]
+    () =>
+      (captura?.catalogo ?? []).map((i) => ({
+        clave: String(i.idRefaccion),
+        titulo: i.refaccion,
+      })),
+    [captura],
   );
   const opcionesInsumo = useMemo(() => {
     const elegidos = new Set(insumos.map((i) => String(i.idRefaccion)));
@@ -355,7 +373,10 @@ export default function ReporteScreen() {
         const rechazado = leerEnvio(id);
         // Only a full report waits for signal; rescheduling needs it at the moment.
         const guardado = rechazado
-          ? ({ resultado: "realizado", ...(rechazado.reporte as Partial<Reporte>) } as Partial<Reporte>)
+          ? ({
+              resultado: "realizado",
+              ...(rechazado.reporte as Partial<Reporte>),
+            } as Partial<Reporte>)
           : borrador;
         if (rechazado) {
           quitarEnvio(id);
@@ -401,12 +422,17 @@ export default function ReporteScreen() {
     const guardar = () => {
       guardadoPendiente.current = null;
       // An untouched report is no draft.
-      const sinCaptura = JSON.stringify({ ...actual, resultado: null, paso: 0 }) === JSON.stringify(reporteNuevo(captura));
+      const sinCaptura =
+        JSON.stringify({ ...actual, resultado: null, paso: 0 }) === JSON.stringify(reporteNuevo(captura));
       if (sinCaptura && (resultado === null || eligiendo)) borrarBorrador(id);
       else
         guardarBorrador(id, {
           ...actual,
-          resumen: { cliente: captura.cliente, tipoServicio: captura.tipoServicio, fechaServicio: captura.fechaServicio },
+          resumen: {
+            cliente: captura.cliente,
+            tipoServicio: captura.tipoServicio,
+            fechaServicio: captura.fechaServicio,
+          },
         });
     };
     guardadoPendiente.current = guardar;
@@ -738,9 +764,11 @@ export default function ReporteScreen() {
       if (!firma) return "Falta la firma del cliente.";
     }
     if (reprograma && paso === pasoReprogramar) {
-      if (!motivo.trim()) return resultado === "incompleto" ? "Escribe por qué no se terminó." : "Escribe por qué no se realizó.";
+      if (!motivo.trim())
+        return resultado === "incompleto" ? "Escribe por qué no se terminó." : "Escribe por qué no se realizó.";
       if (!nuevaFecha) return "Elige el nuevo día.";
-      if (nuevaFecha === captura?.fechaServicio?.slice(0, 10)) return "Elige un día distinto al que ya tiene el servicio.";
+      if (nuevaFecha === captura?.fechaServicio?.slice(0, 10))
+        return "Elige un día distinto al que ya tiene el servicio.";
     }
     return null;
   }
@@ -780,7 +808,11 @@ export default function ReporteScreen() {
       avance:
         resultado === "incompleto"
           ? // The step no longer shows the observations, so the service keeps the ones it had.
-            { renglones: renglones(), insumos: insumosDelReporte(), observaciones: captura.observaciones ?? "" }
+            {
+              renglones: renglones(),
+              insumos: insumosDelReporte(),
+              observaciones: captura.observaciones ?? "",
+            }
           : undefined,
     })
       .then(() => {
@@ -788,7 +820,12 @@ export default function ReporteScreen() {
         borrarBorrador(id);
         // The service may have been today's last pending one.
         sincronizarSeguimiento().catch(() => undefined);
-        setTerminado({ estado: "enviado", cliente: captura.cliente, proximaFecha: null, reprogramadoPara: nuevaFecha });
+        setTerminado({
+          estado: "enviado",
+          cliente: captura.cliente,
+          proximaFecha: null,
+          reprogramadoPara: nuevaFecha,
+        });
       })
       .catch((err: AxiosError<{ message?: string }>) =>
         setAviso(
@@ -806,7 +843,21 @@ export default function ReporteScreen() {
   function enviar() {
     if (reprograma) return setConfirmarReprogramacion(true);
     if (!captura || (!edicion && !firma)) return;
+    const payload = armarPayload(captura);
+    // A correction charges nothing.
+    if (edicion) return mandar(payload);
     setEnviando(true);
+    getCobroDelReporte(id, payload)
+      .then((plan) => {
+        if (!plan) return mandar(payload);
+        setEnviando(false);
+        setCobro(plan);
+      })
+      // Without signal the report waits in the phone; the server still charges it when it arrives.
+      .catch(() => mandar(payload));
+  }
+
+  function armarPayload(captura: CapturaServicio): FinalizarPayload {
     const cierre: Partial<FinalizarPayload> =
       edicion || !firma
         ? {}
@@ -815,7 +866,7 @@ export default function ReporteScreen() {
             proximo: { fecha: captura.proximaFecha, hora: HORA_PROXIMO },
             firma: { nombre: nombreFirma.trim(), imagen: firma },
           };
-    const payload: FinalizarPayload = {
+    return {
       ...cierre,
       piezasInstaladas: nuevas.map(({ idEquipoSerie, idRefaccion, cantidad }) => ({
         idEquipoSerie,
@@ -828,7 +879,15 @@ export default function ReporteScreen() {
       observacionesAntes: captura.observacionesAntes,
       observaciones: observaciones.trim(),
     };
-    const datos = { cliente: captura.cliente, proximaFecha: edicion ? null : captura.proximaFecha };
+  }
+
+  function mandar(payload: FinalizarPayload) {
+    if (!captura) return;
+    setEnviando(true);
+    const datos = {
+      cliente: captura.cliente,
+      proximaFecha: edicion ? null : captura.proximaFecha,
+    };
     const salir = (estado: Terminado["estado"]) => {
       liberarSalida();
       borrarBorrador(id);
@@ -855,7 +914,12 @@ export default function ReporteScreen() {
           nuevaFecha,
         };
         try {
-          await encolarEnvio({ idServicio: id, cliente: captura.cliente, payload, reporte });
+          await encolarEnvio({
+            idServicio: id,
+            cliente: captura.cliente,
+            payload,
+            reporte,
+          });
           salir("en-espera");
         } catch {
           setAviso("No hay conexión y no se pudo guardar el reporte en el teléfono. Intenta de nuevo.");
@@ -875,7 +939,6 @@ export default function ReporteScreen() {
       (!completo || nuevas.length === 0)) ||
     (paso === 1 && insumos.length === 0) ||
     (paso === 2 && resultado !== "incompleto" && !observaciones.trim());
-
 
   return (
     <Animated.View style={[styles.pantalla, { backgroundColor: colors.background }, sobreElTeclado]}>
@@ -1361,6 +1424,54 @@ export default function ReporteScreen() {
             </Button>
           </Dialog.Actions>
         </Dialog>
+        <Dialog onDismiss={() => setCobro(null)} visible={cobro !== null}>
+          <Dialog.Title>Equipo externo</Dialog.Title>
+          <Dialog.Content style={styles.acciones}>
+            <Text variant="bodyLarge">
+              {cobro?.accion === "NUEVA_VENTA"
+                ? "El servicio se dará por realizado. Al ser un equipo externo, se generará una venta y un cobro pendiente."
+                : cobro?.accion === "AGREGAR"
+                  ? "El servicio se dará por realizado. Al ser un equipo externo, lo extra se sumará a su venta y a su cobro pendiente."
+                  : "El servicio se dará por realizado. No se genera una venta ni un cobro nuevo."}
+            </Text>
+            {cobro?.conceptos.map((c, i) => (
+              <View key={i} style={styles.conceptoCobro}>
+                <Text style={styles.conceptoNombre} variant="bodyMedium">
+                  {c.cantidad} × {c.tipo === "SERVICIO" ? "Servicio" : c.nombre}
+                </Text>
+                <Text variant="bodyMedium">{pesos(c.total)}</Text>
+              </View>
+            ))}
+            {cobro && cobro.accion !== "NINGUNA" ? (
+              <>
+                <Divider />
+                <View style={styles.conceptoCobro}>
+                  <Text variant="bodyLarge">
+                    {cobro.accion === "AGREGAR" ? "Costo extra con IVA" : "Total con IVA"}
+                  </Text>
+                  <Text variant="titleMedium">
+                    {pesos(
+                      cobro.accion === "AGREGAR" && cobro.ventaActual
+                        ? cobro.totalVenta - cobro.ventaActual.total
+                        : cobro.totalVenta,
+                    )}
+                  </Text>
+                </View>
+              </>
+            ) : null}
+          </Dialog.Content>
+          <Dialog.Actions>
+            <Button onPress={() => setCobro(null)}>Regresar</Button>
+            <Button
+              onPress={() => {
+                setCobro(null);
+                if (captura) mandar(armarPayload(captura));
+              }}
+            >
+              Enviar reporte
+            </Button>
+          </Dialog.Actions>
+        </Dialog>
         <Dialog onDismiss={() => setParteElegida(null)} visible={parte !== null}>
           <Dialog.Title>{parte?.refaccion}</Dialog.Title>
           <Dialog.Content style={styles.acciones}>
@@ -1436,7 +1547,14 @@ function CamposReprogramacion({
   return (
     <>
       <Subtitulo icono="comment-alert-outline">{pregunta}</Subtitulo>
-      <TextInput maxLength={500} mode="outlined" multiline onChangeText={onMotivo} style={styles.observaciones} value={motivo} />
+      <TextInput
+        maxLength={500}
+        mode="outlined"
+        multiline
+        onChangeText={onMotivo}
+        style={styles.observaciones}
+        value={motivo}
+      />
       <Subtitulo icono="calendar-month-outline">Nuevo día</Subtitulo>
       <Button contentStyle={styles.botonContenido} icon="calendar-month-outline" mode="outlined" onPress={elegirFecha}>
         {fecha ? fechaLarga(fecha) : "Elegir nuevo día"}
@@ -1529,10 +1647,22 @@ function ResumenRefacciones({
 }) {
   const { colors } = useTheme();
   const estilos: Record<Accion, { texto: string; color: string; fondo: string }> = {
-    cambio: { texto: "Cambio", color: colors.onPrimaryContainer, fondo: colors.primaryContainer },
+    cambio: {
+      texto: "Cambio",
+      color: colors.onPrimaryContainer,
+      fondo: colors.primaryContainer,
+    },
     limpieza: { texto: "Limpieza", color: "#00504F", fondo: "#CDEBEA" },
-    verificacion: { texto: "Verificación", color: colors.onTertiaryContainer, fondo: colors.tertiaryContainer },
-    retirar: { texto: "Desinstalada", color: colors.onErrorContainer, fondo: colors.errorContainer },
+    verificacion: {
+      texto: "Verificación",
+      color: colors.onTertiaryContainer,
+      fondo: colors.tertiaryContainer,
+    },
+    retirar: {
+      texto: "Desinstalada",
+      color: colors.onErrorContainer,
+      fondo: colors.errorContainer,
+    },
   };
   const grupos = equipos
     .map((e, i) => ({
@@ -1649,6 +1779,14 @@ function Dato({
 const styles = StyleSheet.create({
   grupos: {
     gap: 12,
+  },
+  conceptoCobro: {
+    flexDirection: "row",
+    gap: 12,
+    justifyContent: "space-between",
+  },
+  conceptoNombre: {
+    flex: 1,
   },
   pregunta: {
     marginBottom: 16,

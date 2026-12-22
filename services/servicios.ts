@@ -1,4 +1,4 @@
-import api from './api';
+import api from "./api";
 
 type Envelope<T> = { status: number; data: T };
 
@@ -23,19 +23,19 @@ export type ServicioResumen = {
 };
 
 /** Statuses a technician sees: confirmed work and what they already closed. */
-const ESTADOS_DEL_TECNICO = ['CONFIRMADO', 'REALIZADO'];
+const ESTADOS_DEL_TECNICO = ["CONFIRMADO", "REALIZADO"];
 
 /**
  * Plus what was rescheduled, while the office confirms it, so the technician sees it on its new day.
  * Other por confirmar services are calendar drafts nobody agreed to yet.
  */
 function loVeElTecnico(s: ServicioResumen) {
-  return ESTADOS_DEL_TECNICO.includes(s.status) || (s.status === 'POR_CONFIRMAR' && Boolean(s.motivoReprogramacion));
+  return ESTADOS_DEL_TECNICO.includes(s.status) || (s.status === "POR_CONFIRMAR" && Boolean(s.motivoReprogramacion));
 }
 
 export async function getServiciosDelMes(idTecnico: string, anio: number, mes: number) {
-  const { data } = await api.get<Envelope<ServicioResumen[]>>('/rutas/visitas', {
-    params: { idTecnico, anio, mes, estado: 'TODOS' },
+  const { data } = await api.get<Envelope<ServicioResumen[]>>("/rutas/visitas", {
+    params: { idTecnico, anio, mes, estado: "TODOS" },
   });
   return data.data.filter(loVeElTecnico);
 }
@@ -76,6 +76,21 @@ export type OrdenServicio = {
   observacionesAntes: string | null;
   observacionesDespues: string | null;
   motivoReprogramacion: string | null;
+  /** EXTERNO contracts only: the sale this service is charged to; missing on servers that predate it. */
+  venta?: {
+    idVenta: number;
+    status: string;
+    fechaVenta: string | null;
+    conceptos: {
+      nombre: string;
+      cantidad: number;
+      precio: number;
+      total: number;
+    }[];
+    subtotal: number;
+    iva: number;
+    total: number;
+  } | null;
 };
 
 export async function getOrden(id: number | string) {
@@ -138,7 +153,11 @@ export type FinalizarPayload = {
   /** Installations only. */
   equiposInstalados?: number[];
   /** Parts put on a unit that didn't have them. */
-  piezasInstaladas: { idEquipoSerie: number; idRefaccion: number; cantidad: number }[];
+  piezasInstaladas: {
+    idEquipoSerie: number;
+    idRefaccion: number;
+    cantidad: number;
+  }[];
   /** Parts taken off a unit (idEquipoDetalleSerie). */
   piezasRetiradas: number[];
   renglones: Renglon[];
@@ -152,8 +171,44 @@ export type FinalizarPayload = {
 
 export async function finalizarServicio(id: number | string, payload: FinalizarPayload) {
   // With weak signal a request can hang forever; giving up lets the report wait for a better moment.
-  const { data } = await api.post(`/rutas/servicios/${id}/finalizar`, payload, { timeout: 60_000 });
+  const { data } = await api.post(`/rutas/servicios/${id}/finalizar`, payload, {
+    timeout: 60_000,
+  });
   return data;
+}
+
+/** $1,234.50 */
+export function pesos(n: number) {
+  return `$${n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}`;
+}
+
+export type PlanDeCobro = {
+  /** NUEVA_VENTA: the last sale was paid, a new one is created; AGREGAR: added to the existing one; NINGUNA: nothing is charged. */
+  accion: "NUEVA_VENTA" | "AGREGAR" | "NINGUNA";
+  /** The contract's last sale as it is now; null when it has none. */
+  ventaActual: { idVenta: number; status: string; total: number } | null;
+  /** The sale charged: null when it is created on close or nothing is charged. */
+  idVenta: number | null;
+  conceptos: {
+    tipo: "SERVICIO" | "REFACCION";
+    idRefaccion: number;
+    nombre: string;
+    cantidad: number;
+    precio: number;
+    total: number;
+  }[];
+  /** What this service adds, before VAT. */
+  subtotal: number;
+  /** The sale's total once the service is closed, VAT included. */
+  totalVenta: number;
+};
+
+/** What closing the service with this report does to the contract's sale; null = not an EXTERNO contract. */
+export async function getCobroDelReporte(id: number | string, payload: FinalizarPayload) {
+  const { data } = await api.post<Envelope<PlanDeCobro | null>>(`/rutas/servicios/${id}/cobro`, payload, {
+    timeout: 15_000,
+  });
+  return data.data;
 }
 
 /** The visit could not be done or finished: the same service goes to `fechaServicio` (AAAA-MM-DD) for the office to confirm. */

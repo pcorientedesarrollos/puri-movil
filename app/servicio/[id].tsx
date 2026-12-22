@@ -8,8 +8,10 @@ import {
   Button,
   Card,
   Chip,
+  Dialog,
   Divider,
   IconButton,
+  Portal,
   Surface,
   Text,
   useTheme,
@@ -19,7 +21,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { estadoDe } from "@/constants/estados";
 import { tieneBorrador } from "@/services/borrador";
 import { tipoServicioTexto } from "@/services/rutas";
-import { Antiguedad, getOrden, OrdenServicio } from "@/services/servicios";
+import { Antiguedad, getOrden, OrdenServicio, pesos } from "@/services/servicios";
 
 type ApiErrorResponse = { message?: string };
 
@@ -34,7 +36,13 @@ const COLOR_TIPO: Record<string, string> = {
 };
 
 function colorTipo(tipo: string | null) {
-  return COLOR_TIPO[String(tipo ?? "").trim().toUpperCase()] ?? "#6a1b9a";
+  return (
+    COLOR_TIPO[
+      String(tipo ?? "")
+        .trim()
+        .toUpperCase()
+    ] ?? "#6a1b9a"
+  );
 }
 
 const MESES_CORTOS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
@@ -86,12 +94,16 @@ function comoLlegar(direccion: string | null, lat: number | null, lng: number | 
   const destino = lat !== null && lng !== null ? `${lat},${lng}` : direccion;
   if (!destino) return;
   Linking.openURL(
-    `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${encodeURIComponent(destino)}`
+    `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${encodeURIComponent(destino)}`,
   );
 }
 
 export default function ServicioDetalleScreen() {
-  const { id, lat, lng } = useLocalSearchParams<{ id: string; lat?: string; lng?: string }>();
+  const { id, lat, lng } = useLocalSearchParams<{
+    id: string;
+    lat?: string;
+    lng?: string;
+  }>();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const [orden, setOrden] = useState<OrdenServicio | null>(null);
@@ -100,6 +112,7 @@ export default function ServicioDetalleScreen() {
   /** Units (by position) showing every part, not just the Status global ones. */
   const [desplegados, setDesplegados] = useState<number[]>([]);
   const [verObservaciones, setVerObservaciones] = useState(false);
+  const [verVenta, setVerVenta] = useState(false);
 
   const cargar = useCallback(
     () =>
@@ -109,15 +122,15 @@ export default function ServicioDetalleScreen() {
           setError(null);
         })
         .catch((err: AxiosError<ApiErrorResponse>) =>
-          setError(err.response?.data?.message ?? "No se pudo cargar el servicio.")
+          setError(err.response?.data?.message ?? "No se pudo cargar el servicio."),
         ),
-    [id]
+    [id],
   );
 
   useFocusEffect(
     useCallback(() => {
       cargar();
-    }, [cargar])
+    }, [cargar]),
   );
 
   function recargar() {
@@ -154,18 +167,22 @@ export default function ServicioDetalleScreen() {
   const porConfirmar = orden.status === "POR_CONFIRMAR";
   // The server only finalizes these types; uninstallations still need the ERP's workflow.
   const reportable = ["MANTENIMIENTO", "REPORTE_FALLA", "INSTALACION"].includes(
-    String(orden.tipoServicio ?? "").toUpperCase()
+    String(orden.tipoServicio ?? "").toUpperCase(),
   );
   const estado = estadoDe(orden.status);
   const telefono = orden.contacto?.telefono ?? null;
   const puedeLlegar = Boolean(orden.direccion) || (latitud !== null && longitud !== null);
 
   const avisos = [
-    orden.motivoReprogramacion ? { titulo: "Visita anterior no exitosa", texto: orden.motivoReprogramacion } : null,
+    orden.motivoReprogramacion
+      ? {
+          titulo: "Visita anterior no exitosa",
+          texto: orden.motivoReprogramacion,
+        }
+      : null,
     orden.observacionesAntes ? { titulo: "Del servicio", texto: orden.observacionesAntes } : null,
     orden.contacto?.observacion ? { titulo: "Del contacto", texto: orden.contacto.observacion } : null,
   ].filter((aviso): aviso is { titulo: string; texto: string } => aviso !== null);
-
 
   return (
     <View style={[styles.pantalla, { backgroundColor: colors.background }]}>
@@ -198,7 +215,12 @@ export default function ServicioDetalleScreen() {
               </Text>
               <Text variant="bodyLarge">
                 <Etiqueta>Servicio: </Etiqueta>
-                <Text style={{ color: colorTipo(orden.tipoServicio), fontWeight: "bold" }}>
+                <Text
+                  style={{
+                    color: colorTipo(orden.tipoServicio),
+                    fontWeight: "bold",
+                  }}
+                >
                   {tipoServicioTexto(orden.tipoServicio)}
                 </Text>
               </Text>
@@ -220,6 +242,12 @@ export default function ServicioDetalleScreen() {
             ) : null}
           </View>
         </View>
+
+        {orden.venta ? (
+          <Button compact icon="receipt-text-outline" onPress={() => setVerVenta(true)} style={styles.verVenta}>
+            Ver venta
+          </Button>
+        ) : null}
 
         {avisos.length > 0 ? (
           <Card mode="contained" style={[styles.card, { backgroundColor: FONDO_AVISO }]}>
@@ -331,7 +359,7 @@ export default function ServicioDetalleScreen() {
                       icon={desplegado ? "chevron-up" : "chevron-down"}
                       onPress={() =>
                         setDesplegados((actual) =>
-                          desplegado ? actual.filter((x) => x !== index) : [...actual, index]
+                          desplegado ? actual.filter((x) => x !== index) : [...actual, index],
                         )
                       }
                       style={styles.verMas}
@@ -374,6 +402,48 @@ export default function ServicioDetalleScreen() {
           </View>
         ) : null}
 
+        {orden.venta ? (
+          <Portal>
+            <Dialog onDismiss={() => setVerVenta(false)} visible={verVenta}>
+              <Dialog.Title>Venta #{orden.venta.idVenta}</Dialog.Title>
+              <Dialog.ScrollArea style={styles.ventaContenido}>
+                <ScrollView>
+                  {orden.venta.conceptos.map((c, index) => (
+                    <View key={index}>
+                      {index > 0 ? <Divider /> : null}
+                      <View style={styles.renglon}>
+                        <View style={styles.renglonTexto}>
+                          <Text variant="bodyLarge">{c.nombre}</Text>
+                          <Text style={{ color: colors.onSurfaceVariant }} variant="bodyMedium">
+                            {c.cantidad} × {pesos(c.precio)}
+                          </Text>
+                        </View>
+                        <Text variant="bodyLarge">{pesos(c.total)}</Text>
+                      </View>
+                    </View>
+                  ))}
+                  <Divider />
+                  {[
+                    ["Subtotal", orden.venta.subtotal],
+                    ["IVA", orden.venta.iva],
+                    ["Total", orden.venta.total],
+                  ].map(([etiqueta, monto]) => (
+                    <View key={etiqueta} style={styles.renglon}>
+                      <Text style={[styles.renglonTexto, { color: colors.onSurfaceVariant }]} variant="bodyMedium">
+                        {etiqueta}
+                      </Text>
+                      <Text variant={etiqueta === "Total" ? "titleMedium" : "bodyLarge"}>{pesos(Number(monto))}</Text>
+                    </View>
+                  ))}
+                </ScrollView>
+              </Dialog.ScrollArea>
+              <Dialog.Actions>
+                <Button onPress={() => setVerVenta(false)}>Cerrar</Button>
+              </Dialog.Actions>
+            </Dialog>
+          </Portal>
+        ) : null}
+
         {!pendiente && orden.observacionesDespues ? (
           <View>
             <Text style={styles.seccion} variant="titleMedium">
@@ -393,8 +463,8 @@ export default function ServicioDetalleScreen() {
           <View style={styles.avisoOficina}>
             <MaterialCommunityIcons color={estado.color} name="calendar-clock" size={24} />
             <Text style={{ color: colors.onSurfaceVariant, flex: 1 }} variant="bodyLarge">
-              {orden.motivoReprogramacion ? "Reprogramado." : "Por confirmar."} Podrás hacer el reporte cuando
-              oficina lo confirme.
+              {orden.motivoReprogramacion ? "Reprogramado." : "Por confirmar."} Podrás hacer el reporte cuando oficina
+              lo confirme.
             </Text>
           </View>
         </Surface>
@@ -453,6 +523,13 @@ function Dato({
 }
 
 const styles = StyleSheet.create({
+  verVenta: {
+    alignSelf: "flex-start",
+  },
+  ventaContenido: {
+    maxHeight: 420,
+    paddingHorizontal: 0,
+  },
   centro: {
     flex: 1,
     alignItems: "center",
