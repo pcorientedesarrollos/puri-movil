@@ -1,6 +1,16 @@
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { Keyboard, SectionList, StyleSheet, View } from "react-native";
-import { Button, Divider, IconButton, Modal, Portal, Searchbar, Text, TouchableRipple, useTheme } from "react-native-paper";
+import {
+  Button,
+  Divider,
+  IconButton,
+  Modal,
+  Portal,
+  Searchbar,
+  Text,
+  TouchableRipple,
+  useTheme,
+} from "react-native-paper";
 import SignatureScreen, { SignatureViewRef } from "react-native-signature-canvas";
 
 export function Stepper({
@@ -38,7 +48,20 @@ export function Stepper({
 }
 
 /** Options with a `grupo` are listed under that heading, in order of first appearance. */
-export type Opcion = { clave: string; titulo: string; detalle?: string; grupo?: string };
+export type Opcion = {
+  clave: string;
+  titulo: string;
+  detalle?: string;
+  grupo?: string;
+};
+
+/** Lower is closer: the whole name, its start, the start of one of its words, anywhere else. */
+function rangoDeCoincidencia(titulo: string, filtro: string) {
+  if (titulo === filtro) return 0;
+  if (titulo.startsWith(filtro)) return 1;
+  if (titulo.split(/[^a-z0-9]+/).some((palabra) => palabra.startsWith(filtro))) return 2;
+  return 3;
+}
 
 export function normalizar(texto: string) {
   return texto.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -83,28 +106,44 @@ function BuscadorAbierto({
 
   // The catalog can hold thousands of parts: normalize once, not on every keystroke.
   const indice = useMemo(
-    () => opciones.map((o) => ({ opcion: o, texto: normalizar(`${o.titulo} ${o.detalle ?? ""}`) })),
-    [opciones]
+    () =>
+      opciones.map((o) => ({
+        opcion: o,
+        titulo: normalizar(o.titulo),
+        texto: normalizar(`${o.titulo} ${o.detalle ?? ""}`),
+      })),
+    [opciones],
   );
   const secciones = useMemo(() => {
-    const lista: { titulo?: string; data: Opcion[] }[] = [];
-    const porGrupo = new Map<string | undefined, Opcion[]>();
-    for (const { opcion, texto } of indice) {
+    const lista: {
+      titulo?: string;
+      data: { opcion: Opcion; rango: number }[];
+    }[] = [];
+    const porGrupo = new Map<string | undefined, { opcion: Opcion; rango: number }[]>();
+    for (const { opcion, titulo, texto } of indice) {
       if (filtro && !texto.includes(filtro)) continue;
+      const item = {
+        opcion,
+        rango: filtro ? rangoDeCoincidencia(titulo, filtro) : 0,
+      };
       const data = porGrupo.get(opcion.grupo);
-      if (data) data.push(opcion);
+      if (data) data.push(item);
       else {
-        const nueva = [opcion];
+        const nueva = [item];
         porGrupo.set(opcion.grupo, nueva);
         lista.push({ titulo: opcion.grupo, data: nueva });
       }
     }
-    return lista;
+    // Stable sort: same rank keeps the catalog's alphabetical order.
+    return lista.map((s) => ({
+      titulo: s.titulo,
+      data: s.data.sort((a, b) => a.rango - b.rango).map((i) => i.opcion),
+    }));
   }, [indice, filtro]);
 
   const renderItem = useCallback(
     ({ item }: { item: Opcion }) => <FilaOpcion onElegir={onElegir} opcion={item} />,
-    [onElegir]
+    [onElegir],
   );
 
   return (
@@ -120,12 +159,7 @@ function BuscadorAbierto({
           </Text>
           <IconButton accessibilityLabel="Cerrar" icon="close" onPress={onCerrar} />
         </View>
-        <Searchbar
-          onChangeText={setBusqueda}
-          placeholder="Buscar"
-          style={styles.busqueda}
-          value={busqueda}
-        />
+        <Searchbar onChangeText={setBusqueda} placeholder="Buscar" style={styles.busqueda} value={busqueda} />
         <SectionList
           ItemSeparatorComponent={Divider}
           ListEmptyComponent={
