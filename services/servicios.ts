@@ -167,6 +167,8 @@ export type FinalizarPayload = {
   /** Closing an open service; a correction of a REALIZADO one sends neither. */
   proximo?: { fecha: string; hora: string };
   firma?: { nombre: string; imagen: string };
+  /** UTC instant the technician finished, kept even if the report waits for signal; closing only. */
+  finalizadoEn?: string;
 };
 
 export async function finalizarServicio(id: number | string, payload: FinalizarPayload) {

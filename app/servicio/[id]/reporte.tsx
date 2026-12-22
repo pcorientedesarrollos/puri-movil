@@ -865,6 +865,7 @@ export default function ReporteScreen() {
             equiposInstalados: esInstalacion ? instalados : undefined,
             proximo: { fecha: captura.proximaFecha, hora: HORA_PROXIMO },
             firma: { nombre: nombreFirma.trim(), imagen: firma },
+            finalizadoEn: new Date().toISOString(),
           };
     return {
       ...cierre,
