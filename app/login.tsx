@@ -1,15 +1,9 @@
 import { router } from "expo-router";
 import { AxiosError } from "axios";
 import { useEffect, useRef, useState } from "react";
-import {
-  Image,
-  Keyboard,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollViewInstance,
-  StyleSheet,
-  Text,
-} from "react-native";
+import { Image, Keyboard, ScrollViewInstance, StyleSheet, Text } from "react-native";
+import Animated, { useAnimatedKeyboard, useAnimatedStyle } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Button, Card, Screen, TextField, colors, spacing } from "@/design-system";
 import {
@@ -35,6 +29,13 @@ export default function LoginScreen() {
   const [isBiometricLoading, setIsBiometricLoading] = useState(false);
   const [tecladoAbierto, setTecladoAbierto] = useState(false);
   const scrollRef = useRef<ScrollViewInstance>(null);
+  const insets = useSafeAreaInsets();
+  // Edge-to-edge Android does not resize the window for the keyboard, so the screen ends where the keyboard
+  // starts; Screen already pads the navigation bar, which the keyboard covers too.
+  const teclado = useAnimatedKeyboard();
+  const sobreElTeclado = useAnimatedStyle(() => ({
+    paddingBottom: Math.max(teclado.height.value - insets.bottom, 0),
+  }));
 
   useEffect(() => {
     const mostrar = Keyboard.addListener("keyboardDidShow", () =>
@@ -151,11 +152,7 @@ export default function LoginScreen() {
   }
 
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={Platform.OS === "ios" ? 80 : 0}
-      style={styles.keyboard}
-    >
+    <Animated.View style={[styles.keyboard, sobreElTeclado]}>
       <Screen scrollRef={scrollRef}>
         <Card style={styles.card}>
           <Image
@@ -197,7 +194,7 @@ export default function LoginScreen() {
           ) : null}
         </Card>
       </Screen>
-    </KeyboardAvoidingView>
+    </Animated.View>
   );
 }
 
