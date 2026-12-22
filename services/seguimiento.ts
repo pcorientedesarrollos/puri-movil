@@ -77,14 +77,12 @@ function enOrden<T>(trabajo: () => Promise<T>): Promise<T> {
   return resultado;
 }
 
-function opciones(modo: Modo): Location.LocationTaskOptions {
+function opciones(_modo: Modo): Location.LocationTaskOptions {
   const foregroundService = {
     notificationTitle: "Registrando tus visitas",
     notificationBody: "Purifreze marca tu llegada y salida de los clientes de hoy.",
   };
-  return modo === "cerca"
-    ? { accuracy: Location.Accuracy.High, timeInterval: 30_000, distanceInterval: 0, foregroundService }
-    : { accuracy: Location.Accuracy.Balanced, timeInterval: 180_000, distanceInterval: 100, foregroundService };
+  return { accuracy: Location.Accuracy.Balanced, timeInterval: 600_000, distanceInterval: 0, foregroundService };
 }
 
 function metros(a: { latitud: number; longitud: number }, b: { latitud: number; longitud: number }) {
