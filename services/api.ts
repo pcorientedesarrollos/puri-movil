@@ -9,6 +9,9 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 });
 
+/** Session closed by the office or another phone, and user deleted or deactivated. */
+const CODIGOS_SIN_SESION = ['SESION_CERRADA', 'SESION_INVALIDA'];
+
 // The server verifies the raw JWT in Authorization, without the "Bearer" prefix.
 api.interceptors.request.use(async (config) => {
   const token = await SecureStore.getItemAsync('token');
@@ -52,7 +55,7 @@ api.interceptors.response.use(
         // Fall through to the original error.
       }
     }
-    if (err instanceof AxiosError && err.response?.status === 401 && err.response.data?.code === 'SESION_CERRADA') {
+    if (err instanceof AxiosError && err.response?.status === 401 && CODIGOS_SIN_SESION.includes(err.response.data?.code)) {
       limpiarSesionLocal().finally(() => router.replace('/login'));
     }
     return Promise.reject(err);
