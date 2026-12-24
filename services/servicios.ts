@@ -1,4 +1,5 @@
 import api from "./api";
+import { hoyKey } from "./rutas";
 
 type Envelope<T> = { status: number; data: T };
 
@@ -39,6 +40,22 @@ export async function getServiciosDelMes(idTecnico: string, anio: number, mes: n
     timeout,
   });
   return data.data.filter(loVeElTecnico);
+}
+
+/** Today's services of every technician, by idTecnico, in the order of the day. */
+export async function getServiciosDeHoyPorTecnico() {
+  const hoy = hoyKey();
+  const [anio, mes] = hoy.split("-").map(Number);
+  const { data } = await api.get<Envelope<(ServicioResumen & { idTecnico: number | null })[]>>("/rutas/visitas", {
+    params: { anio, mes, estado: "TODOS" },
+  });
+  const porTecnico = new Map<number, ServicioResumen[]>();
+  // The server already sorts by hour.
+  for (const servicio of data.data) {
+    if (!servicio.idTecnico || servicio.fechaServicio.slice(0, 10) !== hoy || !loVeElTecnico(servicio)) continue;
+    porTecnico.set(servicio.idTecnico, [...(porTecnico.get(servicio.idTecnico) ?? []), servicio]);
+  }
+  return porTecnico;
 }
 
 export type Antiguedad = { fecha: string | null; dias: number; meses: number };
@@ -98,6 +115,66 @@ export async function getOrden(id: number | string) {
   const { data } = await api.get<Envelope<OrdenServicio>>(`/rutas/servicios/${id}/orden`);
   return data.data;
 }
+
+/** What GET /rutas/servicios/:id/detalle returns, only the fields the report view reads. */
+type DetalleServicio = {
+  tipo_servicio: string | null;
+  /** UTC instant; null on services finished before it was recorded. */
+  fechaFinalizacion: string | null;
+  descripcion: string | null;
+  observaciones_servicio: string | null;
+  firmaCliente: string | null;
+  nombreFirmaCliente: string | null;
+  /** The endpoint nests the rows one level: [[row, row]]. */
+  equipos: { idEquipoSerie: number; nombreEquipo: string | null; NoSerie: string | null }[][];
+  insumosServ: { idRefaccion: number; cantidad: number | string | null; nombreRefaccion: string | null }[][];
+  trabajo: {
+    idEquipoSerie: number;
+    nombreEquipo: string | null;
+    noSerie: string | null;
+    piezas: { pieza: string; cambio: boolean; cantidad: number | null; limpieza: boolean; verificacion: boolean }[];
+  }[];
+};
+
+/** The report of a REALIZADO service as it was saved, read-only. */
+export async function getReporte(id: number | string) {
+  const { data } = await api.get<Envelope<DetalleServicio>>(`/rutas/servicios/${id}/detalle`);
+  const d = data.data;
+
+  // A unit can have several headers and a supply several rows; each is shown once.
+  const equipos = new Map(
+    (d.equipos[0] ?? []).map((e) => [
+      e.idEquipoSerie,
+      { idEquipoSerie: e.idEquipoSerie, nombre: e.nombreEquipo ?? "Equipo", serie: e.NoSerie ?? "" },
+    ]),
+  );
+  const insumos = new Map<number, { idRefaccion: number; nombre: string; cantidad: number }>();
+  for (const i of d.insumosServ[0] ?? []) {
+    insumos.set(i.idRefaccion, {
+      idRefaccion: i.idRefaccion,
+      nombre: i.nombreRefaccion ?? `Refacción ${i.idRefaccion}`,
+      cantidad: (insumos.get(i.idRefaccion)?.cantidad ?? 0) + Number(i.cantidad ?? 0),
+    });
+  }
+
+  return {
+    tipoServicio: d.tipo_servicio ?? "",
+    terminadoEn: d.fechaFinalizacion,
+    equipos: [...equipos.values()],
+    trabajo: d.trabajo.map((e) => ({
+      idEquipoSerie: e.idEquipoSerie,
+      nombre: e.nombreEquipo ?? "Equipo",
+      serie: e.noSerie ?? "",
+      piezas: e.piezas.map(({ pieza, ...hecho }, i) => ({ clave: String(i), nombre: pieza, ...hecho })),
+    })),
+    insumos: [...insumos.values()],
+    observacionesAntes: d.descripcion?.trim() ?? "",
+    observaciones: d.observaciones_servicio?.trim() ?? "",
+    firma: { nombre: d.nombreFirmaCliente?.trim() ?? "", imagen: d.firmaCliente },
+  };
+}
+
+export type ReporteServicio = Awaited<ReturnType<typeof getReporte>>;
 
 /** GET /rutas/servicios/:id/captura: what the report needs. */
 export type CapturaServicio = {

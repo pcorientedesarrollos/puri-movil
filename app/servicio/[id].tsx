@@ -18,6 +18,7 @@ import {
 } from "react-native-paper";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { VerReporte } from "@/components/ver-reporte";
 import { estadoDe } from "@/constants/estados";
 import { tieneBorrador } from "@/services/borrador";
 import { tipoServicioTexto } from "@/services/rutas";
@@ -113,6 +114,7 @@ export default function ServicioDetalleScreen() {
   const [desplegados, setDesplegados] = useState<number[]>([]);
   const [verObservaciones, setVerObservaciones] = useState(false);
   const [verVenta, setVerVenta] = useState(false);
+  const [verReporte, setVerReporte] = useState(false);
 
   const cargar = useCallback(
     () =>
@@ -472,14 +474,30 @@ export default function ServicioDetalleScreen() {
       {pendiente || (realizado && reportable) ? (
         <Surface elevation={2} style={[styles.barraAccion, { paddingBottom: insets.bottom + 12 }]}>
           {reportable ? (
-            <Button
-              contentStyle={styles.botonContenido}
-              icon={realizado ? "pencil-outline" : "clipboard-check-outline"}
-              mode={realizado ? "contained-tonal" : "contained"}
-              onPress={() => router.push(`/servicio/${id}/reporte`)}
-            >
-              {realizado ? "Editar reporte" : tieneBorrador(String(id)) ? "Continuar reporte" : "Hacer reporte"}
-            </Button>
+            <View style={styles.botones}>
+              {realizado ? (
+                <Button
+                  compact
+                  contentStyle={styles.botonContenido}
+                  icon="eye-outline"
+                  mode="outlined"
+                  onPress={() => setVerReporte(true)}
+                  style={styles.boton}
+                >
+                  Ver reporte
+                </Button>
+              ) : null}
+              <Button
+                compact={realizado}
+                contentStyle={styles.botonContenido}
+                icon={realizado ? "pencil-outline" : "clipboard-check-outline"}
+                mode={realizado ? "contained-tonal" : "contained"}
+                onPress={() => router.push(`/servicio/${id}/reporte`)}
+                style={styles.boton}
+              >
+                {realizado ? "Editar reporte" : tieneBorrador(String(id)) ? "Continuar reporte" : "Hacer reporte"}
+              </Button>
+            </View>
           ) : (
             <View style={styles.avisoOficina}>
               <MaterialCommunityIcons color={colors.onSurfaceVariant} name="office-building-outline" size={24} />
@@ -490,6 +508,7 @@ export default function ServicioDetalleScreen() {
           )}
         </Surface>
       ) : null}
+      {verReporte ? <VerReporte idServicio={id} onCerrar={() => setVerReporte(false)} /> : null}
     </View>
   );
 }
@@ -569,6 +588,13 @@ const styles = StyleSheet.create({
   resumenTexto: {
     flex: 1,
     gap: 2,
+  },
+  botones: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  boton: {
+    flex: 1,
   },
   botonContenido: {
     height: 48,

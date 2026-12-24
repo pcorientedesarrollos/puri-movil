@@ -25,6 +25,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Buscador, FirmaPad, Stepper } from "@/components/reporte";
+import { EquipoCabecera, EquiposTrabajados, Etiqueta, Nota, ResumenInsumos, VERDE } from "@/components/resumen-reporte";
 import { borrarBorrador, guardarBorrador, leerBorrador } from "@/services/borrador";
 import { alCambiarEnvios, encolarEnvio, esFaltaDeConexion, leerEnvio, quitarEnvio } from "@/services/envios";
 import { fechaKey, fechaLarga, fechaLargaConAnio } from "@/services/rutas";
@@ -1608,35 +1609,7 @@ function Subtitulo({ icono, children }: { icono: Icono; children: string }) {
   );
 }
 
-/** Numbered by the unit's place in the contract, so the same unit keeps its number on every screen. */
-function EquipoCabecera({ numero, nombre, serie }: { numero: number; nombre: string; serie: string }) {
-  const { colors } = useTheme();
-  return (
-    <View style={styles.equipoNombre}>
-      <Text variant="titleSmall">{`${numero}. ${nombre}`}</Text>
-      {serie ? (
-        <Text style={{ color: colors.onSurfaceVariant }} variant="bodySmall">
-          {`Serie ${serie}`}
-        </Text>
-      ) : null}
-    </View>
-  );
-}
-
-/** A colored tag that says what was done, so it reads before the part's name. */
-function Etiqueta({ texto, color, fondo }: { texto: string; color: string; fondo: string }) {
-  return (
-    <View style={[styles.etiqueta, { backgroundColor: fondo }]}>
-      <Text style={{ color }} variant="labelMedium">
-        {texto}
-      </Text>
-    </View>
-  );
-}
-
-const VERDE = { color: "#1B6D2F", fondo: "#D4F0DA" };
-
-/** Each unit in its own box, with what was done to each of its parts. */
+/** Numbered by the unit's place in the contract, so the same unit keeps its number on every step. */
 function ResumenRefacciones({
   equipos,
   trabajos,
@@ -1646,110 +1619,23 @@ function ResumenRefacciones({
   trabajos: Trabajo[];
   nuevas: PiezaNueva[];
 }) {
-  const { colors } = useTheme();
-  const estilos: Record<Accion, { texto: string; color: string; fondo: string }> = {
-    cambio: {
-      texto: "Cambio",
-      color: colors.onPrimaryContainer,
-      fondo: colors.primaryContainer,
-    },
-    limpieza: { texto: "Limpieza", color: "#00504F", fondo: "#CDEBEA" },
-    verificacion: {
-      texto: "Verificación",
-      color: colors.onTertiaryContainer,
-      fondo: colors.tertiaryContainer,
-    },
-    retirar: {
-      texto: "Desinstalada",
-      color: colors.onErrorContainer,
-      fondo: colors.errorContainer,
-    },
-  };
-  const grupos = equipos
-    .map((e, i) => ({
-      numero: i + 1,
-      equipo: e,
-      partes: [
-        ...trabajos
-          .filter((t) => t.idEquipoSerie === e.idEquipoSerie)
-          .map((t) => ({
-            clave: `t-${t.idEquipoDetalleSerie}`,
-            etiquetas: ACCIONES.filter((a) => t[a.clave]).map((a) => estilos[a.clave]),
-            pieza: t.cambio ? `${t.cantidad}× ${t.nombre}` : t.nombre,
-          })),
-        ...nuevas
-          .filter((n) => n.idEquipoSerie === e.idEquipoSerie)
-          .map((n) => ({
-            clave: `n-${n.idRefaccion}`,
-            etiquetas: [{ texto: "Nueva", ...VERDE }],
-            pieza: `${n.cantidad}× ${n.nombre}`,
-          })),
-      ],
-    }))
-    .filter((g) => g.partes.length > 0);
-
-  if (grupos.length === 0) return <Text variant="bodyLarge">Ninguna</Text>;
   return (
-    <View style={styles.grupos}>
-      {grupos.map(({ numero, equipo, partes }) => (
-        <View key={equipo.idEquipoSerie} style={[styles.equipoCaja, { borderColor: colors.outlineVariant }]}>
-          <View style={styles.equipoCabecera}>
-            <EquipoCabecera nombre={equipo.nombreEquipo} numero={numero} serie={equipo.noSerie} />
-          </View>
-          <Divider />
-          <View style={styles.partes}>
-            {partes.map((p) => (
-              <View key={p.clave} style={styles.parte}>
-                <View style={styles.etiquetas}>
-                  {p.etiquetas.map((e) => (
-                    <Etiqueta key={e.texto} {...e} />
-                  ))}
-                </View>
-                <Text style={styles.parteNombre} variant="bodyMedium">
-                  {p.pieza}
-                </Text>
-              </View>
-            ))}
-          </View>
-        </View>
-      ))}
-    </View>
-  );
-}
-
-function ResumenInsumos({ insumos }: { insumos: Insumo[] }) {
-  const { colors } = useTheme();
-  if (insumos.length === 0) return <Text variant="bodyLarge">Ninguno</Text>;
-  return (
-    <View style={styles.partes}>
-      {insumos.map((i) => (
-        <View key={i.idRefaccion} style={styles.insumo}>
-          <View style={[styles.insumoCantidad, { backgroundColor: colors.surfaceVariant }]}>
-            <Text variant="titleSmall">{`${i.cantidad}×`}</Text>
-          </View>
-          <Text style={styles.parteNombre} variant="bodyMedium">
-            {i.nombre}
-          </Text>
-        </View>
-      ))}
-    </View>
-  );
-}
-
-/** Free text set apart on a tinted block, with an optional caption when there are several. */
-function Nota({ titulo, children }: { titulo?: string; children: string }) {
-  const { colors } = useTheme();
-  return (
-    <View style={styles.nota}>
-      {titulo ? (
-        <Text style={{ color: colors.onSurfaceVariant }} variant="labelMedium">
-          {titulo}
-        </Text>
-      ) : null}
-      <View style={[styles.notaTexto, { backgroundColor: colors.elevation.level1 }]}>
-        <Text variant="bodyMedium">{children}</Text>
-      </View>
-    </View>
+    <EquiposTrabajados
+      equipos={equipos.map((e, i) => ({
+        idEquipoSerie: e.idEquipoSerie,
+        nombre: e.nombreEquipo,
+        serie: e.noSerie,
+        numero: i + 1,
+        piezas: [
+          ...trabajos
+            .filter((t) => t.idEquipoSerie === e.idEquipoSerie)
+            .map((t) => ({ ...t, clave: `t-${t.idEquipoDetalleSerie}` })),
+          ...nuevas
+            .filter((n) => n.idEquipoSerie === e.idEquipoSerie)
+            .map((n) => ({ ...n, clave: `n-${n.idRefaccion}`, nueva: true })),
+        ],
+      }))}
+    />
   );
 }
 
@@ -1778,9 +1664,6 @@ function Dato({
 }
 
 const styles = StyleSheet.create({
-  grupos: {
-    gap: 12,
-  },
   conceptoCobro: {
     flexDirection: "row",
     gap: 12,
@@ -1797,57 +1680,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 16,
     padding: 16,
-  },
-  equipoCaja: {
-    borderWidth: 1,
-    borderRadius: 12,
-  },
-  equipoCabecera: {
-    padding: 12,
-  },
-  equipoNombre: {
-    gap: 2,
-  },
-  partes: {
-    gap: 10,
-    padding: 12,
-  },
-  parte: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-  },
-  etiquetas: {
-    gap: 4,
-  },
-  etiqueta: {
-    alignSelf: "flex-start",
-    borderRadius: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  parteNombre: {
-    flex: 1,
-  },
-  insumo: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-  },
-  insumoCantidad: {
-    minWidth: 44,
-    height: 44,
-    borderRadius: 10,
-    paddingHorizontal: 6,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  nota: {
-    gap: 6,
-  },
-  notaTexto: {
-    borderRadius: 10,
-    padding: 12,
   },
   dato: {
     flexDirection: "row",
