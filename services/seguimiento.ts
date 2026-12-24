@@ -7,22 +7,37 @@ import * as TaskManager from "expo-task-manager";
 import api from "@/services/api";
 import { getTecnicoId, haySesionDeTecnico } from "@/services/auth";
 import { enviosPendientes } from "@/services/envios";
+import { estadoDeLlegada, Lectura, Lugar, metros, RADIO_GEOCERCA_M } from "@/services/llegadas";
+import { ServicioDeHoy, serviciosARastrear } from "@/services/plan-rastreo";
 import { hoyKey } from "@/services/rutas";
 import { getServiciosDelMes } from "@/services/servicios";
 
 /**
- * Sends the phone's GPS points while the technician has confirmed services today; the server
- * turns them into arrivals and departures. The phone decides nothing about visits.
+ * Sends the phone's GPS points only on days when the technician has confirmed services in a route:
+ * outside of that, for their privacy, no reading is saved or sent. The server turns the points
+ * into arrivals and departures. The phone decides nothing about visits.
  *
  * Runs in an Android foreground service, so it keeps going with the app in the background.
  * Android only lets it start while the app is on screen, so starting happens in
- * `sincronizarSeguimiento`; the background task can only change the sampling or stop.
+ * `sincronizarSeguimiento`; the background task can only stop it.
+ *
+ * Two sources of points: one every INTERVALO_MS, and extra ones when Android reports that the
+ * technician entered or left the geofence of a service, so an arrival doesn't wait for the next one.
  */
 
 const TAREA = "seguimiento-visitas";
-/** Closer than this to any service of today: precise GPS every 30 s. */
+const TAREA_GEOCERCAS = "llegadas-servicios";
+const INTERVALO_MS = 600_000;
+/** Android's limit per app. */
+const MAX_GEOCERCAS = 100;
+/** Readings after entering a geofence, until the arrival is certain or this much time goes by. */
+const ESPERA_ENTRE_LECTURAS_MS = 40_000;
+const MAX_CONFIRMACION_MS = 6 * 60_000;
+/** Indoors a precise reading may never come. */
+const TIMEOUT_LECTURA_MS = 30_000;
+/** Closer than this to any service of today, tracking goes on after the last report. */
 const CERCA_M = 1000;
-/** Back to sparse readings only past this, so a departure is still seen with precise points. */
+/** Past this the technician has left the client. */
 const LEJOS_M = 1500;
 const PUNTOS_POR_ENVIO = 200;
 /** Unsent readings older than this no longer say where the technician is or was on a visit. */
@@ -36,14 +51,6 @@ const ESPERA_BASE_MS = 2_000;
 const TIMEOUT_ENVIO_MS = 15_000;
 
 type Modo = "cerca" | "lejos";
-
-type ServicioDeHoy = {
-  id: number;
-  latitud: number;
-  longitud: number;
-  /** Confirmed and its report not sent yet. */
-  pendiente: boolean;
-};
 
 type Plan = { dia: string; servicios: ServicioDeHoy[] };
 
@@ -62,6 +69,10 @@ export type EstadoSeguimiento = "activo" | "inactivo" | "falta-permiso" | "sin-s
 const archivoPlan = () => new File(Paths.document, "seguimiento-plan.json");
 const archivoPuntos = () => new File(Paths.document, "seguimiento-puntos.json");
 const archivoModo = () => new File(Paths.document, "seguimiento-modo.json");
+/** Interval the running task was registered with. Expo can't be asked: it drops timeInterval from the options. */
+const archivoIntervalo = () => new File(Paths.document, "seguimiento-intervalo.json");
+const archivoGeocercas = () => new File(Paths.document, "seguimiento-geocercas.json");
+const archivoDentro = () => new File(Paths.document, "seguimiento-dentro.json");
 
 function leerJson<T>(f: File, defecto: T): T {
   try {
@@ -84,20 +95,17 @@ function enOrden<T>(trabajo: () => Promise<T>): Promise<T> {
   return resultado;
 }
 
-function opciones(_modo: Modo): Location.LocationTaskOptions {
-  const foregroundService = {
-    notificationTitle: "Registrando tus visitas",
-    notificationBody: "Purifreze marca tu llegada y salida de los clientes de hoy.",
-  };
-  return { accuracy: Location.Accuracy.Balanced, timeInterval: 600_000, distanceInterval: 0, foregroundService };
-}
-
-function metros(a: { latitud: number; longitud: number }, b: { latitud: number; longitud: number }) {
-  const rad = (g: number) => (g * Math.PI) / 180;
-  const dLat = rad(b.latitud - a.latitud);
-  const dLng = rad(b.longitud - a.longitud);
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.latitud)) * Math.cos(rad(b.latitud)) * Math.sin(dLng / 2) ** 2;
-  return 2 * 6_371_009 * Math.asin(Math.min(1, Math.sqrt(h)));
+async function iniciarLecturas() {
+  await Location.startLocationUpdatesAsync(TAREA, {
+    accuracy: Location.Accuracy.Balanced,
+    timeInterval: INTERVALO_MS,
+    distanceInterval: 0,
+    foregroundService: {
+      notificationTitle: "Registrando tus visitas",
+      notificationBody: "Purifreze marca tu llegada y salida de los clientes de hoy.",
+    },
+  });
+  await escribirJson(archivoIntervalo(), INTERVALO_MS);
 }
 
 function aPunto(lectura: Location.LocationObject, bateria: number | null): Punto {
@@ -183,6 +191,12 @@ export function enviarPuntos(enJornada: boolean): Promise<void> {
   return envio;
 }
 
+/** A send already running may have read the file before the newest points were saved. */
+async function enviarLoNuevo(enJornada: boolean) {
+  await envio?.catch(() => undefined);
+  await enviarPuntos(enJornada);
+}
+
 function leerPlan(): Plan | null {
   return leerJson<Plan | null>(archivoPlan(), null);
 }
@@ -196,10 +210,11 @@ async function estaActivo() {
 }
 
 export async function detenerSeguimiento() {
+  porConfirmar.clear();
+  await Location.stopGeofencingAsync(TAREA_GEOCERCAS).catch(() => undefined);
   if (await estaActivo()) await Location.stopLocationUpdatesAsync(TAREA).catch(() => undefined);
   // A send already running reports the workday as open; the closing one has to go after it.
-  await envio?.catch(() => undefined);
-  await enviarPuntos(false).catch(() => undefined);
+  await enviarLoNuevo(false).catch(() => undefined);
 }
 
 /**
@@ -213,15 +228,91 @@ export async function detenerSiNoHaySesion(): Promise<boolean> {
   return true;
 }
 
-/** Android keeps the options the task was registered with, even from a previous app version. */
-async function tieneOpcionesVigentes(modo: Modo) {
-  const actuales = await TaskManager.getTaskOptionsAsync<Location.LocationTaskOptions | null>(TAREA);
-  const { accuracy, timeInterval, distanceInterval } = opciones(modo);
-  return (
-    actuales?.accuracy === accuracy &&
-    actuales?.timeInterval === timeInterval &&
-    actuales?.distanceInterval === distanceInterval
+function claveDe(lugar: Lugar) {
+  return `${lugar.latitud},${lugar.longitud}`;
+}
+
+/**
+ * One geofence per place of today, including finished services: leaving them is a departure too.
+ * Registering makes Android report the current state of every geofence, so it's done only on changes.
+ */
+async function sincronizarGeocercas(plan: Plan) {
+  const lugares = [...new Map(plan.servicios.map((s) => [claveDe(s), s])).values()].slice(0, MAX_GEOCERCAS);
+  const firma = [plan.dia, ...lugares.map(claveDe).sort()].join("|");
+  const iniciadas = await Location.hasStartedGeofencingAsync(TAREA_GEOCERCAS);
+  if (iniciadas && leerJson<string | null>(archivoGeocercas(), null) === firma) return;
+  await Location.startGeofencingAsync(
+    TAREA_GEOCERCAS,
+    lugares.map((l) => ({
+      identifier: claveDe(l),
+      latitude: l.latitud,
+      longitude: l.longitud,
+      radius: RADIO_GEOCERCA_M,
+    })),
   );
+  await escribirJson(archivoGeocercas(), firma);
+}
+
+/** Saves whether the technician is inside a geofence; false when it was already known. */
+function marcarDentro(clave: string, dentro: boolean): Promise<boolean> {
+  return enOrden(async () => {
+    const dia = hoyKey();
+    const guardado = leerJson<{ dia: string; claves: string[] }>(archivoDentro(), { dia, claves: [] });
+    const claves = new Set(guardado.dia === dia ? guardado.claves : []);
+    if (claves.has(clave) === dentro) return false;
+    if (dentro) claves.add(clave);
+    else claves.delete(clave);
+    await escribirJson(archivoDentro(), { dia, claves: [...claves] });
+    return true;
+  });
+}
+
+async function leerUbicacion(): Promise<Punto | null> {
+  let limite: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const lectura = await Promise.race([
+      // Without a screen there is no one to answer Android's settings dialog.
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High, mayShowUserSettingsDialog: false }),
+      new Promise<null>((resolver) => {
+        limite = setTimeout(() => resolver(null), TIMEOUT_LECTURA_MS);
+      }),
+    ]);
+    return lectura && aPunto(lectura, await nivelDeBateria());
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(limite);
+  }
+}
+
+type Confirmacion = { lugar: Lugar; hasta: number; lecturas: Lectura[] };
+/** Geofences entered whose arrival the server can't be sure of yet. */
+const porConfirmar = new Map<string, Confirmacion>();
+let confirmacion: Promise<void> | null = null;
+
+/** The server needs two readings some minutes apart to tell an arrival from driving by. */
+function confirmarLlegadas(): Promise<void> {
+  confirmacion ??= (async () => {
+    try {
+      while (porConfirmar.size > 0) {
+        const punto = await leerUbicacion();
+        // Tracking may have stopped while waiting for the reading.
+        if (porConfirmar.size === 0) return;
+        if (punto) {
+          await agregarPuntos([punto]);
+          await enviarLoNuevo(true);
+        }
+        for (const [clave, c] of porConfirmar) {
+          if (punto) c.lecturas.push(punto);
+          if (estadoDeLlegada(c.lugar, c.lecturas) !== "pendiente" || Date.now() >= c.hasta) porConfirmar.delete(clave);
+        }
+        if (porConfirmar.size > 0) await new Promise((resolver) => setTimeout(resolver, ESPERA_ENTRE_LECTURAS_MS));
+      }
+    } finally {
+      confirmacion = null;
+    }
+  })();
+  return confirmacion;
 }
 
 async function planDeHoy(): Promise<Plan | null> {
@@ -230,27 +321,11 @@ async function planDeHoy(): Promise<Plan | null> {
   const dia = hoyKey();
   const [anio, mes] = dia.split("-").map(Number);
   try {
-    const servicios = await getServiciosDelMes(idTecnico, anio, mes);
-    // A report finished without signal is still CONFIRMADO on the server, but it's done.
-    const terminados = new Set(enviosPendientes().map((e) => Number(e.idServicio)));
-    const plan: Plan = {
-      dia,
-      servicios: servicios
-        // A rescheduled service waiting for confirmation is not today's work yet.
-        .filter(
-          (s) =>
-            s.status !== "POR_CONFIRMAR" &&
-            s.fechaServicio.slice(0, 10) === dia &&
-            s.latitud !== null &&
-            s.longitud !== null,
-        )
-        .map((s) => ({
-          id: s.idServicioEquipo,
-          latitud: s.latitud as number,
-          longitud: s.longitud as number,
-          pendiente: s.status === "CONFIRMADO" && !terminados.has(s.idServicioEquipo),
-        })),
-    };
+    const servicios = await getServiciosDelMes(idTecnico, anio, mes, TIMEOUT_ENVIO_MS);
+    const anterior = leerPlan();
+    const idsDelPlan = new Set(anterior?.dia === dia ? anterior.servicios.map((s) => s.id) : []);
+    const idsPorEnviar = new Set(enviosPendientes().map((e) => Number(e.idServicio)));
+    const plan: Plan = { dia, servicios: serviciosARastrear(servicios, dia, idsDelPlan, idsPorEnviar) };
     await escribirJson(archivoPlan(), plan);
     return plan;
   } catch {
@@ -316,13 +391,14 @@ export async function sincronizarSeguimiento(): Promise<EstadoSeguimiento> {
 
   if (!activo) {
     await escribirJson(archivoModo(), "cerca");
-    await Location.startLocationUpdatesAsync(TAREA, opciones("cerca"));
-  } else {
-    const modo = leerModo();
-    const vigentes = await tieneOpcionesVigentes(modo).catch(() => true);
-    // The running task still tracks if this fails; the next sync tries again.
-    if (!vigentes) await Location.startLocationUpdatesAsync(TAREA, opciones(modo)).catch(() => undefined);
+    await iniciarLecturas();
+  } else if (leerJson<number | null>(archivoIntervalo(), null) !== INTERVALO_MS) {
+    // Android keeps the options of a previous app version. The running task still tracks if this
+    // fails; the next sync tries again.
+    await iniciarLecturas().catch(() => undefined);
   }
+  // Without geofences the readings every INTERVALO_MS still show the visits.
+  await sincronizarGeocercas(plan).catch(() => undefined);
   enviarPuntos(true).catch(() => undefined);
   return "activo";
 }
@@ -331,14 +407,17 @@ TaskManager.defineTask<{ locations: Location.LocationObject[] }>(TAREA, async ({
   if (error || !data?.locations?.length) return;
   if (await detenerSiNoHaySesion()) return;
 
-  const bateria = await nivelDeBateria();
-  await agregarPuntos(data.locations.map((l) => aPunto(l, bateria)));
-
-  const plan = leerPlan();
-  if (!plan || plan.dia !== hoyKey() || plan.servicios.length === 0) {
+  // Decided before saving the reading: a new day only starts with the app open, and the office may
+  // have cancelled the services or taken them out of the route since the last one.
+  const plan = leerPlan()?.dia === hoyKey() ? await planDeHoy() : null;
+  if (!plan || plan.servicios.length === 0) {
     await detenerSeguimiento();
     return;
   }
+  await sincronizarGeocercas(plan).catch(() => undefined);
+
+  const bateria = await nivelDeBateria();
+  await agregarPuntos(data.locations.map((l) => aPunto(l, bateria)));
 
   const ultima = data.locations[data.locations.length - 1].coords;
   const aqui = { latitud: ultima.latitude, longitud: ultima.longitude };
@@ -351,6 +430,31 @@ TaskManager.defineTask<{ locations: Location.LocationObject[] }>(TAREA, async ({
     await detenerSeguimiento();
     return;
   }
-  if (modo !== antes) await Location.startLocationUpdatesAsync(TAREA, opciones(modo));
-  await enviarPuntos(true);
+  await enviarLoNuevo(true);
 });
+
+TaskManager.defineTask<{ eventType: Location.GeofencingEventType; region: Location.LocationRegion }>(
+  TAREA_GEOCERCAS,
+  async ({ data, error }) => {
+    if (error || !data?.region) return;
+    if (await detenerSiNoHaySesion()) return;
+    const lugar = { latitud: data.region.latitude, longitud: data.region.longitude };
+    const clave = data.region.identifier ?? claveDe(lugar);
+    const plan = leerPlan();
+    if (plan?.dia !== hoyKey() || !plan.servicios.some((s) => claveDe(s) === clave)) return;
+
+    const entro = data.eventType === Location.GeofencingEventType.Enter;
+    if (!(await marcarDentro(clave, entro))) return;
+
+    if (entro) {
+      porConfirmar.set(clave, { lugar, hasta: Date.now() + MAX_CONFIRMACION_MS, lecturas: [] });
+      await confirmarLlegadas();
+      return;
+    }
+    porConfirmar.delete(clave);
+    const punto = await leerUbicacion();
+    if (!punto) return;
+    await agregarPuntos([punto]);
+    await enviarLoNuevo(true);
+  },
+);

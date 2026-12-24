@@ -33,9 +33,10 @@ function loVeElTecnico(s: ServicioResumen) {
   return ESTADOS_DEL_TECNICO.includes(s.status) || (s.status === "POR_CONFIRMAR" && Boolean(s.motivoReprogramacion));
 }
 
-export async function getServiciosDelMes(idTecnico: string, anio: number, mes: number) {
+export async function getServiciosDelMes(idTecnico: string, anio: number, mes: number, timeout?: number) {
   const { data } = await api.get<Envelope<ServicioResumen[]>>("/rutas/visitas", {
     params: { idTecnico, anio, mes, estado: "TODOS" },
+    timeout,
   });
   return data.data.filter(loVeElTecnico);
 }
